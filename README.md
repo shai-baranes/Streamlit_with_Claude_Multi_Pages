@@ -1,5 +1,11 @@
 > For the server, session isolation, large CSV workflow, and tests, see [README_GPT.md](README_GPT.md).
 
+## Update the application version
+
+1. Edit `version` under `[project]` in [pyproject.toml](pyproject.toml), for example from `0.2.0` to `0.2.1`.
+2. Run `uv lock` and commit `pyproject.toml` and `uv.lock` with the release. Tag that commit with the matching version, for example `v0.2.1`.
+3. Deploy the release and restart the dashboard server. Confirm Load CSV shows `(version: 0.2.1)` by the dashboard heading and an analysis page shows `flight-story ver: 0.2.1` by the CSV metadata pane.
+
 ## Launching the dashboard
 
 ### Execution arguments

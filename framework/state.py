@@ -36,12 +36,13 @@ class PersistentUI:
             return self
         # Import the report machinery and reserve its download slot only on demand.
         from framework.html_export import ExportUI, HtmlReport
-        from utils import csv_metadata_entries
+        from utils import application_version_caption, csv_metadata_entries
         report = HtmlReport(title, self.target.empty() if destination is None else None)
         if destination is not None:
             destination.started = True
             report.destination = destination
         report.csv_metadata(csv_metadata_entries())
+        report.version_caption(application_version_caption())
         _active_export.set(ref(report))
         return ExportUI(self, report)
 

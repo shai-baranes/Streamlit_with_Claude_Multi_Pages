@@ -114,6 +114,8 @@ def test_unwritable_output_leaves_a_failed_job(tmp_path, monkeypatch):
 
 
 def test_readiness_requires_completed_page_after_staging(tmp_path):
+    from utils import application_version
+
     source = tmp_path / "data.csv"
     source.write_text("Seconds\n1\n")
     dataset = data.load_dataset(source, source.name, ["Seconds"])
@@ -149,4 +151,6 @@ raise RuntimeError("after export hook")
 
     page.write_text(page.read_text().split("while not Path")[0])
     assert batch_html.run_page(page, dataset, batch_html.ReportDestination(tmp_path)) == "Saved · Readiness.html"
-    assert (tmp_path / "Readiness.html").read_text().endswith("</body></html>")
+    html = (tmp_path / "Readiness.html").read_text()
+    assert html.endswith("</body></html>")
+    assert f'<p class="report-version">flight-story ver: {application_version()}</p>' in html

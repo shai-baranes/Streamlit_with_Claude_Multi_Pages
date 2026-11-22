@@ -1,6 +1,7 @@
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -96,6 +97,12 @@ def test_two_line_opt_in_and_isolated_sessions(monkeypatch, tmp_path):
     assert first_report.index(panel) < first_report.index("Direct metric")
     assert '<aside class="csv-metadata">' not in second_report
     assert "version: 1.5" not in second_report
+    with (ROOT / "pyproject.toml").open("rb") as project_file:
+        version = tomllib.load(project_file)["project"]["version"]
+    caption = f'<p class="report-version">flight-story ver: {version}</p>'
+    assert first_report.index("</aside>") < first_report.index(caption) < first_report.index("Direct metric")
+    assert second_report.index(caption) < second_report.index("Direct metric")
+    assert all(report.count(caption) == 1 for report in reports)
     payload = r'<script type="application/json">(.*?)</script>'
     labels = []
     for report in reports:

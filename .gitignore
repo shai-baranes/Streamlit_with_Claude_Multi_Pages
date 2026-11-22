@@ -5,6 +5,8 @@ build/
 dist/
 wheels/
 *.egg-info
+streamlit_pages/
+streamlit_pages_[0-9]*/
 
 # Virtual environments
 .venv

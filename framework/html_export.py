@@ -47,6 +47,7 @@ aside {background:#eff6ff; border-left:3px solid #3969ac; padding:.6rem 1rem; ma
 .csv-metadata li:nth-child(3n+1)::marker {color:#2563eb}
 .csv-metadata li:nth-child(3n+2)::marker {color:#15803d}
 .csv-metadata li:nth-child(3n)::marker {color:#7c3aed}
+.report-version {font-size:.875rem; color:#475569; margin:.25rem 0 1rem}
 .setting {font-size:.9rem; margin:.2rem 0}
 """
 
@@ -121,6 +122,9 @@ class HtmlReport:
             self.blocks.append(
                 f'<aside class="csv-metadata"><strong>CSV metadata</strong><ul>{items}</ul></aside>'
             )
+
+    def version_caption(self, caption):
+        self.blocks.append(f'<p class="report-version">{escape(caption)}</p>')
 
     def setting(self, label, value):
         if isinstance(value, (list, tuple)):

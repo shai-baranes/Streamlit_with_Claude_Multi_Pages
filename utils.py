@@ -14,9 +14,12 @@ session, so the uploaded file and all filter selections survive page switches.
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cache
 import io
+from pathlib import Path
 import re
 from string import punctuation
+import tomllib
 from typing import TextIO
 import streamlit as st
 # Keep shared filter state without registering a page visit when ingestion imports this module.
@@ -107,19 +110,34 @@ def csv_metadata_entries() -> tuple[str, ...]:
     return header.preamble.entries if header is not None else ()
 
 
+@cache
+def application_version() -> str:
+    """Read the release version once per server process."""
+    try:
+        with Path(__file__).with_name("pyproject.toml").open("rb") as project_file:
+            return tomllib.load(project_file)["project"]["version"]
+    except FileNotFoundError:
+        # Source-only deployments can still run if the release manifest is missing.
+        return "unavailable"
+
+
+def application_version_caption() -> str:
+    return f"flight-story ver: {application_version()}"
+
+
 def render_csv_metadata() -> None:
-    """Show metadata from the active dataset in this browser session."""
+    """Show the active dataset's metadata above the application version."""
     entries = csv_metadata_entries()
-    if not entries:
-        return
-    colors = ("blue", "green", "violet")
-    bullets = []
-    for index, entry in enumerate(entries):
-        # Keep configurable captures literal, including Streamlit Markdown directives.
-        literal = re.sub(f"([{re.escape(punctuation)}])", r"\\\1", entry)
-        bullets.append(f":{colors[index % len(colors)]}[●] {literal}")
-    with st.container(border=True):
-        st.markdown("**CSV metadata**\n\n" + "  \n".join(bullets))
+    if entries:
+        colors = ("blue", "green", "violet")
+        bullets = []
+        for index, entry in enumerate(entries):
+            # Keep configurable captures literal, including Streamlit Markdown directives.
+            literal = re.sub(f"([{re.escape(punctuation)}])", r"\\\1", entry)
+            bullets.append(f":{colors[index % len(colors)]}[●] {literal}")
+        with st.container(border=True):
+            st.markdown("**CSV metadata**\n\n" + "  \n".join(bullets))
+    st.caption(application_version_caption())
 
 
 # ── Shared CSS ────────────────────────────────────────────────────────────────

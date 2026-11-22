@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import tomllib
 import pytest
 from streamlit.testing.v1 import AppTest
 from framework.data import load_projection
@@ -10,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_home():
     app = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
     assert not app.exception
-    assert 'Engineering Data Dashboard' in app.title[0].value
+    assert app.title[0].value == 'Flight-story Dashboard'
+    with (ROOT / 'pyproject.toml').open('rb') as project_file:
+        version = tomllib.load(project_file)['project']['version']
+    assert app.caption[0].value == f'(version: {version})'
     assert app.get('file_uploader')[0].label == (
         'Drag and drop a CSV file here, or select it with Upload'
     )
@@ -159,11 +163,15 @@ def test_atomic_replacement_and_additional_columns(tmp_path, monkeypatch):
     def panel():
         return [item.value.replace('\\', '') for item in app.markdown if 'CSV metadata' in item.value]
 
+    with (ROOT / 'pyproject.toml').open('rb') as project_file:
+        version_caption = f"flight-story ver: {tomllib.load(project_file)['project']['version']}"
+
     # Check the metadata on every page, including views with schema guidance.
     for page in sorted((ROOT / 'pages').glob('*.py')):
         app.switch_page(str(page.relative_to(ROOT))).run(timeout=30)
         assert not app.exception
         assert len(panel()) == 1 and 'version: 1.5' in panel()[0]
+        assert [item.value for item in app.caption].count(version_caption) == 1
     assert parses == [str(first)]
 
     # A parse failure must leave the active dataset and its values intact.
@@ -190,6 +198,7 @@ def test_atomic_replacement_and_additional_columns(tmp_path, monkeypatch):
     assert app.session_state['df_full']['speed'].tolist() == [90, 95]
     app.switch_page('pages/0_🔧_Engineering_Explorer.py').run()
     assert not panel()
+    assert [item.value for item in app.caption].count(version_caption) == 1
     app.switch_page('Load CSV.py').run()
     app.button[0].click().run()
     app.switch_page('pages/0_🔧_Engineering_Explorer.py').run()

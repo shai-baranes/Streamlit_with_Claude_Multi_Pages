@@ -567,7 +567,9 @@ A CSV can start with consecutive lines whose first character is `%`, followed im
 
 To recognize another entry, add a compiled regex to `CSV_HEADER_PATTERNS` in `utils.py` and put the full text to display in capture group 1. The dashboard displays the first match for each pattern in the order it appears in the stamp.
 
-HTML page exports include the active dataset's recognized stamp entries in a panel at the top of the report.
+Downloaded and batch-generated HTML reports show the active dataset's recognized stamp entries in a panel at the top, followed by the `flight-story ver: …` caption. The caption also appears for files without a stamp.
+
+Each analysis page shows `flight-story ver: 0.2.0` below the CSV metadata panel, or on its own for files without a stamp. The value comes from `[project].version` in `pyproject.toml`. See [Update the application version](README.md#update-the-application-version) for the release steps.
 
 When both start and end are valid clock times, the panel shows elapsed time in hours, minutes, seconds, and hundredths immediately below the end time. An end time earlier than the start time is treated as crossing midnight.
 

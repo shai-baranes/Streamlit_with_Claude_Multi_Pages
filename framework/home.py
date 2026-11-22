@@ -9,13 +9,16 @@ from framework.data import (cleanup, stage_source, inspect_source, inspect_numer
                             load_dataset, session_directory)
 from framework.state import reset_controls
 from framework.cli import startup_csv_options, StartupCSVOptions, validate_csv_path
+from utils import application_version
+
+DASHBOARD_TITLE = 'Flight-story Dashboard'
 
 
 def render():
     # Register the home page as well as pages using the shared UI wrapper.
     from framework.admin_runtime import activity, check_cancelled
     activity('Load CSV')
-    st.set_page_config(page_title='Engineering Data Dashboard', layout='wide')
+    st.set_page_config(page_title=DASHBOARD_TITLE, layout='wide')
     st.markdown(
         '''
         <style>
@@ -47,7 +50,9 @@ def render():
         ''',
         unsafe_allow_html=True,
     )
-    st.title('Engineering Data Dashboard')
+    with st.container(horizontal=True, wrap=True, vertical_alignment='center'):
+        st.title(DASHBOARD_TITLE, width='content')
+        st.caption(f'(version: {application_version()})', width='content')
     cleanup()
     if 'session_id' not in st.session_state:
         st.session_state.session_id = str(uuid.uuid4())
