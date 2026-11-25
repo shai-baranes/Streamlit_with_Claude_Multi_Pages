@@ -113,6 +113,48 @@ def test_unwritable_output_leaves_a_failed_job(tmp_path, monkeypatch):
     assert job.done and job.folder is None and "Cannot create" in job.error
 
 
+@pytest.mark.parametrize("stamped", [True, False])
+def test_batch_summary_preserves_release_and_csv_metadata(tmp_path, monkeypatch, stamped):
+    from utils import application_version_caption
+
+    source = tmp_path / "data.csv"
+    stamp = "% version: 1.5\n% start time: 18:00:30.35\n% end time: 19:20:54.22\n"
+    source.write_text((stamp if stamped else "") + "Seconds\n1\n", encoding="utf-8")
+    dataset = data.load_dataset(source, source.name, ["Seconds"])
+    batch_html.reserve_output(tmp_path)
+    monkeypatch.setattr(batch_html, "_claimed", False)
+    monkeypatch.setattr(batch_html, "discover_pages", lambda _: [])
+
+    threads = []
+    summaries = []
+
+    def track_thread(*args, **kwargs):
+        thread = Thread(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    def run_worker(command, **kwargs):
+        summaries.append((tmp_path / "streamlit_pages_2" / "summary.txt").read_text(encoding="utf-8"))
+        batch_html.run_worker(Path(command[-1]))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(batch_html, "Thread", track_thread)
+    monkeypatch.setattr(batch_html.subprocess, "run", run_worker)
+    job = batch_html.start_batch(source, dataset)
+    threads[0].join(10)
+    assert job.done and job.error is None
+    assert job.folder.name == "streamlit_pages_2"
+    summaries.append((job.folder / "summary.txt").read_text(encoding="utf-8"))
+
+    expected_metadata = (
+        "  - version: 1.5\n  - start time: 18:00:30.35\n  - end time: 19:20:54.22\n"
+        "  - Elapsed time: 01:20:23.87" if stamped else "  No recognized entries"
+    )
+    for summary, status in zip(summaries, ("Exporting HTML", "HTML batch complete"), strict=True):
+        assert summary.startswith(status + " · 0 of 0 pages processed\n")
+        assert f"\n{application_version_caption()}\n\nCSV metadata:\n{expected_metadata}\n" in summary
+
+
 def test_readiness_requires_completed_page_after_staging(tmp_path):
     from utils import application_version
 

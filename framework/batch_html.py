@@ -83,6 +83,8 @@ class BatchJob:
 
 def start_batch(source, dataset):
     """Pin the imported source before returning control to the dashboard."""
+    from utils import application_version_caption
+
     global _claimed
     with _lock:
         if _claimed:
@@ -93,9 +95,13 @@ def start_batch(source, dataset):
     try:
         stream = dataset.source.open("rb")
         folder = job.folder = reserve_output(source.parent)
+        # Snapshot the committed metadata so every checkpoint uses the same entries.
+        header = getattr(dataset, "header", None)
         settings = {
             "name": dataset.name, "columns": dataset.selected, "range": dataset.seconds_range,
             "rows": len(dataset.frame), "output": str(folder),
+            "csv_metadata": header.preamble.entries if header is not None else (),
+            "version_caption": application_version_caption(),
         }
         Thread(target=_supervise, args=(job, stream, settings), daemon=True).start()
     except (OSError, RuntimeError) as error:
@@ -159,8 +165,15 @@ def _checkpoint(work, settings, state, *, complete=False):
         f'Rows: {settings["rows"]:,}',
         "Columns: " + ", ".join(settings["columns"]),
         f'Seconds interval: {settings["range"] if settings["range"] is not None else "all rows"}',
+        settings["version_caption"],
         "",
+        "CSV metadata:",
     ]
+    if settings["csv_metadata"]:
+        lines.extend(f"  - {entry}" for entry in settings["csv_metadata"])
+    else:
+        lines.append("  No recognized entries")
+    lines.append("")
     if state["current"]:
         lines.append(f'In progress: {state["current"]}')
     lines.extend(f"{page}: {outcome}" for page, outcome in state["outcomes"].items())

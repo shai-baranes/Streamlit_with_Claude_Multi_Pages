@@ -355,9 +355,10 @@ initiating session shows the folder and progress. Reports use the imported
 columns and interval with fresh page settings. The host account needs write
 permission beside the original CSV. Each launch creates `streamlit_pages`
 or the next available numbered folder such as `streamlit_pages_2`.
-Open `summary.txt` for counts and the outcome of each page, including skips
-and failures. Pages that exceed the configured interactive export limit
-appear as failures. The completed HTML files can be opened offline.
+Open `summary.txt` for the Flight-story version, CSV metadata, counts, and
+the outcome of each page, including skips and failures. Pages that exceed
+the configured interactive export limit appear as failures. The completed
+HTML files can be opened offline.
 
 ### Start with a CSV from the command line
 
