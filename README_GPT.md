@@ -629,3 +629,40 @@ are made on the live page. The encoded interactive payload is limited to
 32 MiB by default (DASHBOARD_MAX_INTERACTIVE_EXPORT_MB). Narrow the filters or
 load fewer columns if the report exceeds this limit. Table-only exports use
 embedded JavaScript and do not require Plotly or an internet connection.
+
+### Diagnose a missing AgGrid table on an offline Windows machine
+
+
+For the most useful diagnostic run, launch directly from the project folder on the Windows machine, using the dashboard’s Python explicitly. Port 8517 lets you test alongside the service on 8501 without accidentally connecting to it. 
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run ".\Load CSV.py" --server.address 127.0.0.1 --server.port 8517 
+```
+
+Open http://127.0.0.1:8517 on that machine, load the CSV, and reproduce the error. Leave the page open. In a second PowerShell window in the same folder, run: 
+
+Copy `diagnose_aggrid.py` into the dashboard folder. Open the failing Stacked
+Values page with a dataset loaded so Streamlit has registered the component.
+From PowerShell in that folder, use the same interpreter as the service:
+
+<!-- ```powershell
+.\.venv\Scripts\python.exe .\diagnose_aggrid.py --output .\aggrid-report.txt
+``` -->
+
+```powershell
+.\.venv\Scripts\python.exe .\diagnose_aggrid.py --url http://127.0.0.1:8517 --output .\aggrid-direct.txt 
+```
+
+Use the full diagnostic here. The script’s --local-only option skips the HTTP checks, and those checks matter even when the browser and server are on the same computer.
+
+Send back aggrid-direct.txt. If every check says OK, include the first red error in the browser’s F12 → Console after reloading the failing page. That will help distinguish successful file delivery from a JavaScript or browser-policy failure during startup.
+
+
+
+The default HTTP check uses `http://127.0.0.1:8501`. Pass `--url` followed by
+the dashboard base URL to check another port, LAN address or proxy prefix.
+Pass `--local-only` to check the installation while the server is stopped.
+The diagnostic checks dependencies, component release mode, installed asset
+checksums, and the HTTP status, content type and contents of served assets.
+It writes a UTF-8 report and returns exit code 1 for failed checks.
+The report includes interpreter paths and the tested server address.
