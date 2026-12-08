@@ -1,0 +1,12 @@
+Repair only the AgGrid wheel first. Place streamlit_aggrid-1.2.1.post2-py3-none-any.whl in the offline project’s wheelhouse folder. If you need a fresh copy, download the exact wheel listed in the project lockfile on the online machine and transfer it.
+
+Stop the dashboard processes using that .venv, then run this in PowerShell from the offline project folder. It verifies the transferred wheel before installing it and uses no internet connection.
+
+
+Verify the repair in two stages. The local check should now show wheel checksum matches for both index.html and static/js/main.f4bb7ae6.js. Then restart the dashboard on port 8517, reopen Stacked Values Enhanced, press Ctrl+F5, and rerun:
+
+</> powershell
+.\.venv\Scripts\python.exe .\diagnose_aggrid.py --url http://127.0.0.1:8517 --output .\aggrid-after-repair.txt
+
+
+Look for an [OK] HTTP 200 on the JavaScript file itself. If the local checksum fails again immediately after installing the verified wheel, the next step is to compare the installed index.html with the copy inside that wheel. If the checksums and JavaScript HTTP check pass but the grid still fails, send aggrid-after-repair.txt and the first red browser Console error.
