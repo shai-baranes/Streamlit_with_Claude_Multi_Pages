@@ -209,7 +209,7 @@ def render():
             options = []
             st.caption(f'Always loaded: all {len(available)} columns')
         else:
-            fixed = [c for c in ALWAYS_LOAD_COLUMNS if c in available]
+            fixed = header.with_report_time([c for c in ALWAYS_LOAD_COLUMNS if c in available])
             st.caption('Always loaded: ' + (', '.join(fixed) or '(none present)'))
             missing = [c for c in ALWAYS_LOAD_COLUMNS if c not in available]
             if missing:

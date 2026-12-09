@@ -44,6 +44,7 @@ thead button {font:inherit; color:inherit; border:0; background:none; cursor:poi
 aside {background:#eff6ff; border-left:3px solid #3969ac; padding:.6rem 1rem; margin:1rem 0}
 .csv-metadata {border:1px solid #ccd5df; border-radius:.5rem; background:white}
 .csv-metadata ul {margin:.25rem 0 0; padding-left:1.5rem; overflow-wrap:anywhere}
+.csv-metadata li {white-space:pre-wrap}
 .csv-metadata li:nth-child(3n+1)::marker {color:#2563eb}
 .csv-metadata li:nth-child(3n+2)::marker {color:#15803d}
 .csv-metadata li:nth-child(3n)::marker {color:#7c3aed}

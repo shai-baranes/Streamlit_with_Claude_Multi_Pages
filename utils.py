@@ -15,10 +15,10 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
+from html import escape
 import io
 from pathlib import Path
 import re
-from string import punctuation
 import tomllib
 from typing import TextIO
 import streamlit as st
@@ -34,6 +34,47 @@ CSV_HEADER_PATTERNS = [
     re.compile(r"^%.*?\b(start time:\s*\d{2}:\d{2}:\d{2}\.\d{2})\b", re.IGNORECASE),
     re.compile(r"^%.*?\b(end time:\s*\d{2}:\d{2}:\d{2}\.\d{2})\b", re.IGNORECASE),
 ]
+
+# Match only the complete first CSV field. Keep its original whitespace as its name.
+REPORT_TIME_COLUMN = re.compile(r"%[ \t]+Time[ \t]*")
+_CLOCK = r"(\d{2}:\d{2}:\d{2})(?:\.\d+(?:[ \t]+\d+)?)?"
+_REPORT_FIELDS = (
+    ("Subset", re.compile(r"%\s*Dump\s+Report\s*\(\s*Subset\s*=\s*([^\s)].*)\)", re.I)),
+    ("Source file", re.compile(r"%\s*source\s+file\s*:\s*(\S.*)", re.I)),
+    ("Start time", re.compile(r"%\s*start\s+time\s*:\s*(\d{2}/\d{2}/\d{4})\s+" + _CLOCK + r"\s*", re.I)),
+    ("Step", re.compile(r"%\s*step\s+(\d+(?:\.\d+)?)\s*ms\s*", re.I)),
+    ("Slot time", re.compile(r"%\s*slot\s+time\s*:\s*" + _CLOCK + r"\s*-\s*" + _CLOCK + r"\s*", re.I)),
+)
+
+
+def _report_entries(line: str, seen: set[str]) -> list[str] | None:
+    line = line.rstrip()
+    for label, pattern in _REPORT_FIELDS:
+        match = pattern.fullmatch(line)
+        if match is None:
+            continue
+        if label in seen:
+            return []
+        seen.add(label)
+        value = match[1].rstrip()
+        if label == "Start time":
+            value = f"{value} {match[2]}"
+        elif label == "Step":
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
+            value += "ms"
+        elif label == "Slot time":
+            end = match[2]
+            entries = [f"Slot time: {value} - {end}"]
+            try:
+                elapsed = datetime.strptime(end, "%H:%M:%S") - datetime.strptime(value, "%H:%M:%S")
+            except ValueError:
+                return entries
+            # Timedelta.seconds wraps at midnight. Duration uses the displayed whole seconds.
+            minutes, seconds = divmod(elapsed.seconds, 60)
+            return [*entries, f"Duration: {minutes:02d}:{seconds:02d} minutes"]
+        return [f"{label}: {value}"]
+    return None
 
 
 @dataclass(frozen=True)
@@ -78,21 +119,30 @@ def parse_csv_preamble(source: TextIO) -> CSVPreamble:
     lines = 0
     entries = []
     matched = set()
+    report_fields = set()
     limit = csv.field_size_limit()
-    while marker == "%": # new addition for ignoring the CSV header (for parsing meta data) before feeding the CSV to pandas
+    while marker == "%":
         remainder = source.readline(limit + 1)
+        line = "%" + remainder.rstrip("\r\n")
+        first, separator, _ = line.partition(",")
+        # A wide column row can exceed the stamp-line limit, so check its first field first.
+        if (separator or len(remainder) <= limit) and REPORT_TIME_COLUMN.fullmatch(first):
+            break
         if len(remainder) > limit:
             raise ValueError(f"CSV stamp line {lines + 1} exceeds {limit:,} characters after %.")
-        line = "%" + remainder.rstrip("\r\n")
-        line_matches = []
-        for index, pattern in enumerate(CSV_HEADER_PATTERNS):
-            if index in matched:
-                continue
-            match = pattern.match(line)
-            if match:
-                line_matches.append((match.start(1), match.group(1)))
-                matched.add(index)
-        entries.extend(entry for _, entry in sorted(line_matches))
+        report_entries = _report_entries(line, report_fields)
+        if report_entries is not None:
+            entries.extend(report_entries)
+        else:
+            line_matches = []
+            for index, pattern in enumerate(CSV_HEADER_PATTERNS):
+                if index in matched:
+                    continue
+                match = pattern.match(line)
+                if match:
+                    line_matches.append((match.start(1), match.group(1)))
+                    matched.add(index)
+            entries.extend(entry for _, entry in sorted(line_matches))
         # Count raw UTF-8 bytes so pandas can seek without scanning skipped lines.
         offset += 1 + len(remainder.encode("utf-8"))
         lines += 1
@@ -129,14 +179,16 @@ def render_csv_metadata() -> None:
     """Show the active dataset's metadata above the application version."""
     entries = csv_metadata_entries()
     if entries:
-        colors = ("blue", "green", "violet")
+        colors = ("#2563eb", "#15803d", "#7c3aed")
         bullets = []
         for index, entry in enumerate(entries):
-            # Keep configurable captures literal, including Streamlit Markdown directives.
-            literal = re.sub(f"([{re.escape(punctuation)}])", r"\\\1", entry)
-            bullets.append(f":{colors[index % len(colors)]}[●] {literal}")
+            # Keep paths copyable with their original spacing and all stamp text literal.
+            color = colors[index % len(colors)]
+            bullets.append(f'<div style="white-space:pre-wrap;overflow-wrap:anywhere">'
+                           f'<span style="color:{color}">●</span> {escape(entry)}</div>')
         with st.container(border=True):
-            st.markdown("**CSV metadata**\n\n" + "  \n".join(bullets))
+            st.markdown("<div><strong>CSV metadata</strong>" + "".join(bullets) + "</div>",
+                        unsafe_allow_html=True)
     st.caption(application_version_caption())
 
 

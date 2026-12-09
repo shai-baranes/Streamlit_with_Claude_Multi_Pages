@@ -61,6 +61,30 @@ def test_unused_export_never_starts_collection(monkeypatch):
     assert not app.download_button
 
 
+def test_operational_upload_projection_and_export(tmp_path, monkeypatch, operational_report):
+    from framework import data
+
+    monkeypatch.setattr(data, "ROOT", tmp_path)
+    stamp, entries = operational_report
+    reports = collect_documents(monkeypatch)
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    content = (stamp + "% Time,probe\n00017,42\n00003,7\n").encode()
+    app.file_uploader[0].set_value(("signals.csv", content, "text/csv")).run()
+    assert app.multiselect[0].options == ["probe"]
+    app.button[-1].click().run()
+    assert list(app.session_state["df_full"]) == ["% Time"]
+    app.multiselect[0].set_value(["probe"])
+    app.button[-1].click().run()
+    assert app.session_state["df_full"]["% Time"].tolist() == ["00017", "00003"]
+    app.switch_page("pages/0_🔧_Engineering_Explorer.py").run()
+    assert not app.exception and not reports
+    panel = next(item.value for item in app.markdown if "CSV metadata" in item.value)
+    assert all(entry in panel for entry in entries)
+    next(button for button in app.button if button.label == "Export page as HTML").click().run()
+    assert not app.exception
+    assert all(f"<li>{entry}</li>" in reports[0] for entry in entries)
+
+
 def test_two_line_opt_in_and_isolated_sessions(monkeypatch, tmp_path):
     from utils import CSV_HEADER_PATTERNS
 
@@ -118,22 +142,51 @@ def test_two_line_opt_in_and_isolated_sessions(monkeypatch, tmp_path):
 
 def test_charts_report_covers_filtered_view(monkeypatch):
     reports = collect_documents(monkeypatch)
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
+    frame = load_projection(ROOT / "synthetic_sales_data.csv", [*ALWAYS_LOAD_COLUMNS, "Date"])
+    # Use the same date-only text as the operational sample exports.
+    frame["% Time"] = frame["Date"].dt.strftime("%d/%m/%Y")
     # Each independent AppTest runtime owns its component registry.
     monkeypatch.delitem(sys.modules, "framework.measured_chart", raising=False)
     app = AppTest.from_file(str(next((ROOT / "pages").glob("*Charts (14).py"))))
     app.session_state["df_full"] = frame
     app.run(timeout=30)
+    assert not app.exception
     region = frame.Region.iloc[0]
     next(w for w in app.multiselect if "Regions" in w.label).set_value([region]).run(timeout=30)
+    next(w for w in app.selectbox if w.label == "Color breakdown").select("Category").run(timeout=30)
     next(w for w in app.button if w.label == "Export page as HTML").click().run(timeout=30)
     assert not app.exception
     report, = reports
     assert report.count('class="report-chart"') == 9
     assert report.count('<section class="report-chart" data-renderer="renderMeasuredChart"') == 2
     assert "Animated Geo-Trace" not in report
+    assert "Aggregated Profit by Category" in report
     assert "Channel statistics" in report and "Span:" in report
     assert f"Showing {frame.Region.eq(region).sum():,} of {len(frame):,} records" in report
+
+
+def test_charts_profit_time_dates_and_invalid_values(monkeypatch):
+    frame = load_projection(ROOT / "synthetic_sales_data.csv", [*ALWAYS_LOAD_COLUMNS, "Date"]).head(3)
+    frame["MonthNum"] = [2, 2, 3]
+    frame["Month"] = ["Feb", "Feb", "Mar"]
+    frame["% Time"] = ["03/02/2022", "04/02/2022", "invalid"]
+    frame["Profit"] = [10, 20, 1_000]
+    monkeypatch.delitem(sys.modules, "framework.measured_chart", raising=False)
+    app = AppTest.from_file(str(next((ROOT / "pages").glob("*Charts (14).py"))))
+    app.session_state["df_full"] = frame
+    app.run(timeout=30)
+    assert not app.exception
+    assert any("(1 of 3 rows)" in warning.value for warning in app.warning)
+    charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+    profit = next(chart for chart in charts if chart["layout"]["title"]["text"] == "Aggregated Profit — Monthly")
+    assert profit["data"][0]["x"] == ["2022-02-28T00:00:00"]
+    assert profit["data"][0]["y"] == [30]
+    assert app.session_state["df_full"]["% Time"].tolist() == ["03/02/2022", "04/02/2022", "invalid"]
+
+    app.session_state["df_full"] = frame.assign(**{"% Time": "invalid"})
+    app.run(timeout=30)
+    assert not app.exception
+    assert any("needs at least one valid % Time date" in info.value for info in app.info)
 
 
 def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):

@@ -11,7 +11,7 @@ import uuid
 import pandas as pd
 import psutil
 from framework.config import ROOT, MAX_UPLOAD_MB, MAX_FRAME_MB, TTL_SECONDS, MAX_PROCESS_MB
-from utils import CSVPreamble, parse_csv_preamble
+from utils import CSVPreamble, REPORT_TIME_COLUMN, parse_csv_preamble
 
 INGEST_LOCK = threading.Lock()
 
@@ -19,6 +19,16 @@ INGEST_LOCK = threading.Lock()
 class CSVHeader:
     columns: tuple[str, ...]
     preamble: CSVPreamble
+
+    @property
+    def report_time(self) -> str | None:
+        first = self.columns[0]
+        return first if REPORT_TIME_COLUMN.fullmatch(first) else None
+
+    def with_report_time(self, columns):
+        # Operational reports always carry their original time field in the applied dataset.
+        first = self.report_time
+        return [first, *columns] if first is not None and first not in columns else list(columns)
 
 
 @dataclass
@@ -191,7 +201,10 @@ def load_projection(path, selected, parquet=False, seconds_range=None, header=No
         chunks, memory = [], 0
         # Keep each parser chunk near 100,000 cells even for very wide selections.
         read_columns = selected if seconds_range is None or 'Seconds' in selected else selected + ['Seconds']
-        for chunk in _read_csv_chunks(path, header, usecols=read_columns,
+        # Keep numeric-looking time tokens and their precision until a date format is known.
+        time_column = header.report_time
+        dtype = {time_column: str} if time_column in read_columns else None
+        for chunk in _read_csv_chunks(path, header, usecols=read_columns, dtype=dtype,
                                       chunksize=max(1, min(10000, 100000 // len(read_columns)))):
             from framework.admin_runtime import check_cancelled
             check_cancelled()  # Native reads finish before cancellation can be observed.
@@ -217,6 +230,7 @@ def load_projection(path, selected, parquet=False, seconds_range=None, header=No
 
 def load_dataset(path, name, selected, parquet=False, seconds_range=None, header=None):
     header = header or inspect_source(path)
+    selected = header.with_report_time(selected)
     frame = load_projection(path, selected, parquet, seconds_range, header)
     return Dataset(Path(path), name, list(header.columns), list(selected), frame,
                    uuid.uuid4().hex, seconds_range, header)

@@ -60,6 +60,56 @@ def test_stamp_without_column_header_is_invalid():
         source('% version: 1.5\n%')
 
 
+def test_report_header_and_raw_time(operational_report):
+    stamp, entries = operational_report
+    text = '\ufeff' + stamp + '% Time,"probe, A"\r\n00017,4\r\n00003,\r\n'
+    path = source(text)
+    header = data.validate_source(path)
+    assert header.preamble.entries == entries
+    assert header.preamble.line_count == 5
+    assert path.read_bytes()[header.preamble.byte_offset:].startswith(b'% Time,')
+    for parquet in (False, True, True):
+        dataset = data.load_dataset(path, 'flight.csv', ['probe, A'], parquet, header=header)
+        assert dataset.selected == list(dataset.frame) == ['% Time', 'probe, A']
+        assert dataset.frame['% Time'].tolist() == ['00017', '00003']
+        assert pd.isna(dataset.frame.iloc[1, 1])
+
+
+@pytest.mark.parametrize('name', ['% Time', '%\tTime', '%  Time'])
+def test_report_with_single_field_and_no_stamp(name):
+    path = source(f'{name}\n08/12/2026 15:32:41.152 927\n')
+    dataset = data.load_dataset(path, 'flight.csv', [])
+    assert dataset.header.preamble.entries == ()
+    assert list(dataset.frame) == [name]
+    assert dataset.frame.iloc[0, 0] == '08/12/2026 15:32:41.152 927'
+
+
+def test_wide_report_header_is_not_a_stamp_line(monkeypatch):
+    import csv
+
+    monkeypatch.setattr(csv, 'field_size_limit', lambda: 32)
+    fields = ['% Time'] + [f'signal_{i}' for i in range(100)]
+    path = source('% Time range,unknown\n' + ','.join(fields) + '\n')
+    assert data.inspect_header(path) == fields
+    with pytest.raises(ValueError, match='line 3'):
+        source('% Time range,unknown\n% Time,signal\n0001,2,3\n')
+    with pytest.raises(ValueError, match='exceeds'):
+        source('% ' + 'x' * 33 + '\n% Time\n')
+
+
+@pytest.mark.parametrize('slot, duration', [
+    ('23:59:59.999 999 - 00:00:01.000 001', '00:02'),
+    ('01:00:00 - 03:01:00', '121:00'),
+    ('26:00:00 - 03:01:00', None),
+])
+def test_partial_report_fields(slot, duration):
+    stamp = '% source file: C:\\Test  Data\\run.dat\n% step 2.500 ms\n'
+    header = data.inspect_source(source(stamp + f'% slot time: {slot}\n% Time\n'))
+    assert header.preamble.entries[:2] == (r'Source file: C:\Test  Data\run.dat', 'Step: 2.5ms')
+    durations = [entry for entry in header.preamble.entries if entry.startswith('Duration:')]
+    assert durations == ([f'Duration: {duration} minutes'] if duration else [])
+
+
 @pytest.mark.parametrize('stamp, expected', [
     ('% start time: 23:59:59.95\n% end time: 00:00:00.20\n', '00:00:00.25'),
     ('% start time: 08:00:00.00\n% end time: 08:00:00.00\n', '00:00:00.00'),

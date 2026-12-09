@@ -55,6 +55,10 @@ sort. The shared-X and normalized charts support fresh two-click measurements
 and full screen. Settings reflect the export run. After changing the live page,
 export again to save the new view. The animated geo-trace is omitted.
 
+The **Aggregated Profit over Time** chart reads `% Time` as day-first dates
+in `DD/MM/YYYY` format, as supplied in the current samples. It reports missing
+or invalid dates and excludes those rows from this chart.
+
 For another page using `st = ui(__file__)`, add these two lines around its
 report content, starting after the dataset check and before filters:
 
@@ -564,15 +568,29 @@ Set environment variables before starting the process. Service environments must
 
 Edit `ALWAYS_LOAD_COLUMNS` in `framework/config.py` to change the fixed list. Exact field names are preserved and matched case-sensitively. Missing fixed fields are reported and skipped. CSV input is UTF-8 (optional BOM), comma-delimited, with one nonempty, unique header row. No hierarchical-header or automatic delimiter detection is performed. Row widths and quoting are validated in one streaming pass on upload, because projected pandas reads can otherwise hide malformed extra fields.
 
-A CSV can start with consecutive lines whose first character is `%`, followed immediately by the column header. Quote the first field name if it begins with `%`. The dashboard skips the stamp when reading columns and data. It displays recognized entries such as `version: 1.5`, `start time: 18:00:30.35`, and `end time: 19:20:54.22` in a bordered panel on each analysis page once the dataset is applied. Files with no recognized entries have no panel. Each stamp line is bounded by Python's CSV field size limit.
+A CSV can start with consecutive metadata lines beginning with `%`. For an operational report, the column row starts with `% Time`. This row can also be the first line of the file. The dashboard always loads the first `% Time` field as text and preserves its spelling and spacing. All subsequent names come from the file. Available fixed fields still load automatically, and other fields appear under **Additional columns**. Quote any other first field name that begins with `%`.
 
-To recognize another entry, add a compiled regex to `CSV_HEADER_PATTERNS` in `utils.py` and put the full text to display in capture group 1. The dashboard displays the first match for each pattern in the order it appears in the stamp.
+Example operational CSV with two illustrative measurement columns and a placeholder time value:
+
+```csv
+% Dump Report (Subset = flightStory_elements)
+% source file : \\my_server\new folder\test-run.dat
+% start time : 08/12/2026 15:32:41.152 927
+% step 10.000 ms
+% slot time : 15:32:41.152 927 - 15:37:42.570 286
+% Time,Valve state,Temperature
+sample-time-001,open,23.5
+```
+
+The CSV metadata panel shows the subset and source path, start time `08/12/2026 15:32:41`, step `10ms`, slot `15:32:41 - 15:37:42`, and duration `05:01 minutes`. Duration uses the displayed whole seconds of the slot and wraps across midnight. Tabs and repeated spaces are accepted between format elements. Spaces inside Windows paths are preserved. Metadata fields are optional and each stamp line is bounded by Python's CSV field size limit.
+
+Legacy stamps can include entries such as `version: 1.5`, `start time: 18:00:30.35`, and `end time: 19:20:54.22`. For additional verbatim metadata entries, add a compiled regex to `CSV_HEADER_PATTERNS` in `utils.py` and put the full text to display in capture group 1. The panel shows the first occurrence of each recognized entry in file order.
 
 Downloaded and batch-generated HTML reports show the active dataset's recognized stamp entries in a panel at the top, followed by the `flight-story ver: …` caption. The caption also appears for files without a stamp.
 
 Each analysis page shows `flight-story ver: 0.2.0` below the CSV metadata panel, or on its own for files without a stamp. The value comes from `[project].version` in `pyproject.toml`. See [Update the application version](README.md#update-the-application-version) for the release steps.
 
-When both start and end are valid clock times, the panel shows elapsed time in hours, minutes, seconds, and hundredths immediately below the end time. An end time earlier than the start time is treated as crossing midnight.
+When a legacy stamp supplies both start and end as valid clock times, the panel shows elapsed time in hours, minutes, seconds, and hundredths immediately below the end time. An end time earlier than the start time is treated as crossing midnight.
 
 The legacy sales date transformation is applied when Date, Revenue, Region, and Category are loaded: day-first dates, missing calendar columns derived, then Date ordering. Other engineering files retain source row order. Engineering Explorer offers explicit Original/Numeric/Datetime X interpretation, excludes invalid converted X values with a notice, and supports an X-range filter.
 

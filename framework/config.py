@@ -5,7 +5,8 @@ from pathlib import Path
 import tempfile
 
 ALWAYS_LOAD_COLUMNS = [
-    "Date",
+    "% Time",
+    # "Date",
     "Year",
     "Quarter",
     "Month",
