@@ -10,3 +10,33 @@ Verify the repair in two stages. The local check should now show wheel checksum 
 
 
 Look for an [OK] HTTP 200 on the JavaScript file itself. If the local checksum fails again immediately after installing the verified wheel, the next step is to compare the installed index.html with the copy inside that wheel. If the checksums and JavaScript HTTP check pass but the grid still fails, send aggrid-after-repair.txt and the first red browser Console error.
+
+
+------------------
+
+As for the 'wheel_transfer.py':
+
+1. On the online machine, split the wheel
+Save this as wheel_transfer.py beside the downloaded wheel. It uses only Python’s standard library and works on macOS and Windows.
+
+Run 'python3 wheel_transfer.py split' on macOS or 'py wheel_transfer.py split' on Windows. At 512 KiB, this produces 11 parts. If you suspect a lower transfer limit, reduce PART_SIZE on the online machine and split again.
+
+
+2. On the offline Windows machine, reassemble and install
+Copy 'wheel_transfer.py' and the entire 'wheel_parts' folder into your dashboard project folder. From PowerShell there, run:
+
+```powershell
+.\.venv\Scripts\python.exe .\wheel_transfer.py join
+```
+
+Once it prints Verified … on disk (5,732,799 bytes), stop the dashboard processes using that environment, reinstall the verified wheel, and check the installed files:
+
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --no-index --no-deps --force-reinstall .\streamlit_aggrid-1.2.1.post2-py3-none-any.whl
+.\.venv\Scripts\python.exe .\diagnose_aggrid.py --local-only
+```
+
+If a part fails verification, recopy that part. If the wheel passes verification but the diagnostic still reports an index.html mismatch immediately after reinstalling, you’ve narrowed the problem to installation or a subsequent change on the offline machine.
+
+
