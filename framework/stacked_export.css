@@ -1,0 +1,165 @@
+body:has([data-renderer="renderStacked"]) {
+  max-width: 1440px;
+  padding: clamp(.875rem, 2.5vw, 2rem);
+}
+body:has([data-renderer="renderStacked"]) > h1 {
+  margin: .25rem 0 1rem;
+  font-size: clamp(1.45rem, 3vw, 2rem);
+}
+[data-renderer="renderStacked"] {
+  --stacked-line: #dbe3ee;
+  --stacked-muted: #475569;
+  --stacked-blue: #1d4ed8;
+  color: #17243a;
+}
+[data-renderer="renderStacked"] [hidden] {display: none !important}
+[data-renderer="renderStacked"] :is(button, select, input) {font: inherit}
+[data-renderer="renderStacked"] :is(button, select, input:not([type="checkbox"])) {
+  min-height: 2.25rem;
+  max-width: 100%;
+  border: 1px solid #aab9cc;
+  border-radius: .4rem;
+  background: white;
+  color: #17243a;
+}
+[data-renderer="renderStacked"] button {
+  padding: .3rem .65rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+[data-renderer="renderStacked"] button:hover:not(:disabled) {background: #edf3fb}
+[data-renderer="renderStacked"] button:disabled {opacity: .48; cursor: default}
+[data-renderer="renderStacked"] :is(button, input, select, summary, tr, .stacked-scroll):focus-visible {
+  outline: 2px solid var(--stacked-blue);
+  outline-offset: 2px;
+}
+[data-renderer="renderStacked"] input:not([type="checkbox"]),
+[data-renderer="renderStacked"] select {padding: .28rem .5rem}
+[data-renderer="renderStacked"] select[size] {width: 100%; min-height: 7.5rem}
+[data-renderer="renderStacked"] select[size] option {padding: .16rem .25rem}
+[data-renderer="renderStacked"] summary {cursor: pointer; font-weight: 600}
+[data-renderer="renderStacked"] button.stacked-primary {
+  background: var(--stacked-blue);
+  border-color: var(--stacked-blue);
+  color: white;
+}
+[data-renderer="renderStacked"] button.stacked-primary:hover:not(:disabled) {background: #1e40af}
+[data-renderer="renderStacked"] button.stacked-danger {color: #b42318}
+
+.stacked-toolbar, .stacked-actions, .stacked-pagination, .stacked-table-strip, .stacked-editor-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.stacked-toolbar {border-bottom: 1px solid var(--stacked-line); padding-bottom: .75rem}
+.stacked-toolbar .stacked-field {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+}
+.stacked-toolbar select {min-width: min(12rem, 55vw); max-width: min(20rem, 70vw)}
+.stacked-status, .stacked-notice, .stacked-table-strip {
+  color: var(--stacked-muted);
+  font-size: .875rem;
+}
+.stacked-status:empty, .stacked-notice:empty {display: none}
+.stacked-notice {margin: .55rem 0; overflow-wrap: anywhere}
+.stacked-table-strip {justify-content: space-between; margin: .65rem 0}
+.stacked-pagination button {font-size: .85rem; min-height: 2rem}
+.stacked-empty {margin: 1rem 0}
+.stacked-empty p {margin: 0 0 .5rem}
+.stacked-scroll {
+  --stacked-first: 9.5rem;
+  --stacked-second: 6.25rem;
+  overflow: auto;
+  max-height: 66vh;
+  border: 1px solid var(--stacked-line);
+  border-radius: .55rem;
+}
+.stacked-scroll table {border-collapse: separate; border-spacing: 0; min-width: 100%}
+.stacked-scroll :is(th, td) {border-color: var(--stacked-line); white-space: nowrap; padding: .45rem .7rem}
+.stacked-scroll th {position: sticky; top: 0; background: #f1f5fa; z-index: 2}
+.stacked-scroll tbody tr {cursor: pointer}
+.stacked-scroll tbody tr:hover td {background: #f6f9fd}
+.stacked-scroll tbody tr[aria-selected="true"] td {background: #e5efff}
+.stacked-scroll tbody tr:focus-visible {outline-offset: -2px}
+.stacked-scroll tbody tr:focus-visible td {box-shadow: inset 0 0 0 2px #93c5fd}
+.stacked-scroll :is(td, th):nth-child(-n+2) {position: sticky; background: #f6f9fd}
+.stacked-scroll td:nth-child(-n+2) {z-index: 1}
+.stacked-scroll th:nth-child(-n+2) {z-index: 3; background: #eaf0f8}
+.stacked-scroll :is(td, th):first-child {
+  left: 0;
+  width: var(--stacked-first);
+  min-width: var(--stacked-first);
+  max-width: var(--stacked-first);
+}
+.stacked-scroll :is(td, th):nth-child(2) {
+  left: var(--stacked-first);
+  width: var(--stacked-second);
+  min-width: var(--stacked-second);
+  max-width: var(--stacked-second);
+  border-right: 1px solid #c5d2e3;
+}
+.stacked-report-details, .stacked-source-details {
+  margin-top: .85rem;
+  padding: .45rem .65rem;
+  border: 1px solid var(--stacked-line);
+  border-radius: .5rem;
+  font-size: .875rem;
+}
+.stacked-source-details dl {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(0, 2fr);
+  gap: .25rem .85rem;
+  margin: .4rem 0 0;
+  overflow-wrap: anywhere;
+}
+.stacked-source-details dd {margin: 0}
+.stacked-source-details dt {color: var(--stacked-muted)}
+.stacked-report-details :is(.csv-metadata, .report-version) {margin: .55rem 0}
+
+.stacked-editor {
+  width: min(47rem, calc(100% - 1.25rem));
+  max-height: min(90dvh, 55rem);
+  padding: 0;
+  border: 1px solid var(--stacked-line);
+  border-radius: .75rem;
+  box-shadow: 0 1.4rem 4rem #17243a33;
+  color: inherit;
+}
+.stacked-editor::backdrop {background: #14213d70}
+.stacked-editor-body {padding: 1rem clamp(.8rem, 4vw, 1.35rem)}
+.stacked-editor h2 {margin: 0 0 .85rem; font-size: 1.3rem}
+.stacked-field {display: grid; gap: .3rem; font-size: .9rem}
+.stacked-field span {font-weight: 600}
+.stacked-editor-body > .stacked-field {max-width: 14rem}
+.stacked-column-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: .85rem 1rem;
+  margin: .85rem 0;
+}
+.stacked-column-lists > div {align-self: end; align-content: end; min-width: 0}
+.stacked-column-lists .stacked-field + .stacked-field {margin-top: .45rem}
+.stacked-column-lists :is(button, .stacked-actions, .stacked-exclusion) {margin-top: .35rem}
+.stacked-column-lists .stacked-actions button {margin-top: 0}
+.stacked-exclusion {display: flex; flex-direction: row-reverse; justify-content: start; align-items: center}
+.stacked-preset-editor {border-top: 1px solid var(--stacked-line); padding-top: .75rem}
+.stacked-preset-editor .stacked-field {margin: .55rem 0}
+.stacked-confirmation {background: #fff2f1; padding: .55rem; margin-top: .55rem}
+.stacked-editor-footer {
+  position: sticky;
+  bottom: 0;
+  border-top: 1px solid var(--stacked-line);
+  padding: .65rem 1rem;
+  background: #f8fafc;
+  justify-content: end;
+}
+@media (max-width: 34rem) {
+  .stacked-column-lists {grid-template-columns: minmax(0, 1fr)}
+  .stacked-scroll {--stacked-first: 8.35rem; --stacked-second: 5rem; font-size: .9rem}
+  .stacked-scroll :is(th, td) {padding: .4rem .5rem}
+  [data-renderer="renderStacked"] select[size] {min-height: 5.25rem; height: 5.25rem}
+}

@@ -1,147 +1,507 @@
 // Source rows stay in the file once. Views and pages refer back to those rows.
 function renderStacked({parentElement: root, data}) {
-  const {columns, rows, presets, pageSize} = data;
-  const offset = name => columns.indexOf(name) + 1;
-  const time = offset("Seconds");
-  const fields = columns.filter(name => name !== "Seconds");
-  const number = value => value == null || String(value).trim() === "" ? NaN : Number(value);
+  const {columns, rows, pageSize, timeColumn, origin, viewModes, presetNameLimit} = data;
+  const offsets = new Map(columns.map((name, i) => [name, i + 1]));
+  const time = columns.length + 1;
+  const timingHeaders = ["Seconds elapsed", "Dt [ms]"];
+  const fields = columns.filter(name => ![timeColumn, ...timingHeaders, "_source_row"].includes(name));
+  const availableFields = new Set(fields);
   const nullable = new Set(data.nullable);
-  const ordered = rows.slice().sort((a,b) => {
-    const x = number(a[time]), y = number(b[time]);
-    return Number.isNaN(x) - Number.isNaN(y) || x-y;
-  });
-  let {selected, mode, exclusions, source, active} = data;
-  let page = 0, sort = -1, direction = 1, notice = "";
+  const ordered = rows.filter(row => Number.isFinite(row[time])).sort((a, b) => a[time] - b[time]);
+  const originalPayload = root.querySelector('script[type="application/json"]');
+  const reportDetails = root.querySelector(".stacked-report-details");
+  const nameComparison = new Intl.Collator("und", {usage: "search", sensitivity: "accent"});
+  let presets = data.presets.slice();
+  let view = {selected: data.selected, mode: data.mode, exclusions: data.exclusions, active: data.active};
+  let lastPresetId = view.active;
+  let source = data.source;
+  let page = 0;
   let events = [];
-  function node(parent, tag, text) {
-    const el = document.createElement(tag);
-    if (text != null) el.textContent = text;
-    parent.append(el);
-    return el;
+
+  function node(parent, tag, text, className) {
+    const element = document.createElement(tag);
+    if (text != null) element.textContent = text;
+    if (className) element.className = className;
+    parent.append(element);
+    return element;
   }
-  function button(parent, label, action, disabled = false) {
-    const el = node(parent, "button", label);
-    el.disabled = disabled;
-    el.onclick = action;
-    return el;
+
+  function button(parent, label, action, className) {
+    const element = node(parent, "button", label, className);
+    element.type = "button";
+    element.onclick = action;
+    return element;
   }
-  function picker(parent, label, options, value, action) {
-    const select = node(node(parent,"label",label+" "), "select");
-    for (const [id,name] of options) select.add(new Option(name,id));
+
+  function field(parent, title, tag) {
+    const label = node(parent, "label", null, "stacked-field");
+    node(label, "span", title);
+    const control = node(label, tag);
+    control.setAttribute("aria-label", title);
+    return control;
+  }
+
+  function options(select, choices, value) {
+    select.replaceChildren(...choices.map(([id, name]) => new Option(name, id)));
     select.value = value;
-    select.onchange = () => action(select.value);
   }
-  function update(manual = true) {
-    if (manual) { active = null; notice = ""; }
-    exclusions = exclusions.filter(c => selected.includes(c)).slice(0, Math.max(0,selected.length-1));
-    sort = -1;
-    page = 0;
+
+  function sortedPresets(library) {
+    return library.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
+  }
+
+  function trimExclusions(config) {
+    return config.selected.filter(name => config.exclusions.includes(name))
+      .slice(0, Math.max(0, config.selected.length - 1));
+  }
+
+  function sameSettings(left, right) {
+    return left.mode === right.mode &&
+      JSON.stringify(left.selected) === JSON.stringify(right.selected) &&
+      JSON.stringify(left.exclusions) === JSON.stringify(right.exclusions);
+  }
+
+  function settingsFromPreset(preset, mode) {
+    const config = {
+      selected: preset.columns.filter(name => availableFields.has(name)),
+      mode: preset.view_mode ?? mode,
+      exclusions: preset.exclusions,
+    };
+    config.exclusions = trimExclusions(config);
+    return config;
+  }
+
+  function describeOmissions(preset, config) {
+    const missing = preset.columns.filter(name => !config.selected.includes(name));
+    const omitted = preset.exclusions.filter(name => !config.exclusions.includes(name));
+    return [
+      missing.length && "Unavailable columns: " + missing.join(", "),
+      omitted.length && "Omitted exclusions: " + omitted.join(", "),
+    ].filter(Boolean).join(". ");
+  }
+
+  function roundedMilliseconds(later, earlier) {
+    // Use the same half-millisecond rounding as the live grid.
+    const errorMs = (Math.abs(later) + Math.abs(earlier)) * Number.EPSILON * 1000;
+    return Math.floor((later - earlier) * 1000 + errorMs + 0.5);
+  }
+
+  function rebuildEvents() {
     events = [];
-    const compare = (mode === "Stacked by Left" ? selected.slice(0,1)
-      : selected.filter(name => !exclusions.includes(name))).map(offset);
+    const compared = (view.mode === "Stacked by Left" ? view.selected.slice(0, 1)
+      : view.selected.filter(name => !view.exclusions.includes(name))).map(name => offsets.get(name));
     let previousTime = NaN;
-    if (selected.length) ordered.forEach((row,i) => {
-      if (mode !== "Full") {
-        const changed = compare.some(col => {
-          const previous = i ? ordered[i-1][col] : null;
+    if (view.selected.length) ordered.forEach((row, i) => {
+      if (view.mode !== "Full") {
+        const changed = compared.some(col => {
+          const previous = i ? ordered[i - 1][col] : null;
           if (row[col] == null || previous == null) return !nullable.has(col);
           return row[col] !== previous;
         });
         if (!changed) return;
       }
-      const seconds = number(row[time]);
-      const scaled = (seconds - previousTime)*1000;
-      const floor = Math.floor(scaled);
-      // NumPy rounds exact half-way cases to the even integer.
-      const rounded = scaled-floor === 0.5 ? floor + Math.abs(floor%2) : Math.round(scaled);
-      const delta = events.length ? (Number.isFinite(rounded) ? rounded/1000 : null) : "-";
-      events.push({row, delta});
+      const seconds = row[time];
+      const elapsedMs = roundedMilliseconds(seconds, origin);
+      const elapsed = elapsedMs === 0 ? "0" : (elapsedMs / 1000).toFixed(3);
+      const delta = events.length ? roundedMilliseconds(seconds, previousTime) : "-";
+      events.push({row, elapsed, delta});
       previousTime = seconds;
     });
-    const index = events.findIndex(e => e.row[0] === source);
+    const index = events.findIndex(event => event.row[0] === source);
     if (index < 0) source = null;
-    else page = Math.floor(index/pageSize);
-    draw();
+    page = index < 0 ? 0 : Math.floor(index / pageSize);
   }
-  function apply(id) {
-    const preset = presets.find(p => p.id === id);
+
+  function status(text) {
+    downloadStatus.textContent = text;
+  }
+
+  function commitView(config, active) {
+    const changed = !sameSettings(config, view);
+    const activeChanged = active !== view.active;
+    view = {...config, active};
+    if (changed) {
+      rebuildEvents();
+      renderTable();
+    }
+    renderToolbar();
+    return changed || activeChanged;
+  }
+
+  function applyPreset(id) {
+    const preset = presets.find(item => item.id === id);
     if (!preset) return;
-    const available = preset.columns.filter(c => fields.includes(c));
-    if (!available.length) { notice = "None of this preset’s display columns are loaded."; draw(); return; }
-    selected = available;
-    exclusions = preset.exclusions.filter(c => selected.includes(c)).slice(0,selected.length-1);
-    const missing = preset.columns.filter(c => !available.includes(c));
-    const omitted = preset.exclusions.filter(c => !exclusions.includes(c));
-    notice = [missing.length && "Unavailable columns: "+missing.join(", "),
-              omitted.length && "Omitted exclusions: "+omitted.join(", ")].filter(Boolean).join(". ");
-    active = id;
-    mode = preset.view_mode ?? mode;
-    update(false);
-  }
-  function draw() {
-    root.replaceChildren();
-    node(root,"h2","Stacked event table");
-    const controls = node(root,"div");
-    controls.className = "stacked-controls";
-    const choices = values => values.map(v => [v,v]);
-    picker(controls,"Saved preset",[["","Choose a preset"],...presets.map(p=>[p.id,p.name])],active??"",apply);
-    picker(controls,"View mode",choices(["Full","Stacked by Left","Stacked by All"]),mode,v=>{mode=v;update();});
-    picker(controls,"Add column",[["","Choose a column"],...choices(fields.filter(c=>!selected.includes(c)))],"",v=>{
-      if (v) {selected.push(v);update();}
-    });
-    selected.forEach((name,i)=>{
-      const line = node(controls,"div",name + (i===0 ? " (anchor) " : " "));
-      function move(step) {
-        [selected[i],selected[i+step]] = [selected[i+step],selected[i]];
-        update();
-      }
-      button(line,"Move up",()=>move(-1),i===0);
-      button(line,"Move down",()=>move(1),i===selected.length-1);
-      button(line,"Remove",()=>{selected.splice(i,1);update();});
-      if (mode === "Stacked by All") {
-        const label = node(line,"label","Exclude from change detection ");
-        const box = node(label,"input");
-        box.type = "checkbox"; box.checked = exclusions.includes(name);
-        box.disabled = !box.checked && exclusions.length===selected.length-1;
-        box.onchange = ()=>{exclusions=box.checked?[...exclusions,name]:exclusions.filter(c=>c!==name);update();};
-      }
-    });
-    if (notice) node(root,"p",notice);
-    if (!selected.length) {node(root,"p","Select a column to see event rows.");return;}
-    const pages = Math.max(1,Math.ceil(events.length/pageSize));
-    node(root,"p",events.length+" events / "+rows.length+" filtered rows · Page "+(page+1)+" of "+pages);
-    button(root,"Previous",()=>{page--;draw();},page===0);
-    button(root,"Next",()=>{page++;draw();},page+1>=pages);
-    const scroll = node(root,"div"); scroll.className="stacked-scroll";
-    const table=node(scroll,"table"), head=node(node(table,"thead"),"tr");
-    const names=["Seconds","Dt [seconds]",...selected], positions=names.map(offset);
-    function cell(event,i) {return i===1?event.delta:event.row[positions[i]];}
-    names.forEach((name,i)=>button(node(head,"th"),name,()=>{
-      direction=sort===i?-direction:1;sort=i;
-      events.sort((a,b)=>{
-        const x=cell(a,i), y=cell(b,i);
-        if(x==null || y==null) return (x==null)-(y==null);
-        const nx=number(x), ny=number(y);
-        return direction*(Number.isFinite(nx)&&Number.isFinite(ny)?nx-ny:String(x).localeCompare(String(y)));
-      });
-      page=0;draw();
-    }));
-    const body=node(table,"tbody");
-    for(const event of events.slice(page*pageSize,(page+1)*pageSize)){
-      const tr=node(body,"tr");
-      tr.tabIndex=0;tr.setAttribute("aria-selected",String(event.row[0]===source));
-      tr.onclick=()=>{source=event.row[0];draw();};
-      tr.onkeydown=e=>{if(e.key==="Enter")tr.click();};
-      names.forEach((_,i)=>node(tr,"td",cell(event,i)));
+    const config = settingsFromPreset(preset, view.mode);
+    if (!config.selected.length) {
+      notice.textContent = "None of this preset’s display columns are loaded.";
+      renderToolbar();
+      return;
     }
-    const current=source===null?null:rows.find(r=>r[0]===source);
-    if(current){
-      node(root,"h3","Selected source row");
-      const details=node(root,"dl");
-      for(const name of ["Seconds",selected[0],...fields.filter(c=>c!==selected[0])]){
-        node(details,"dt",name);node(details,"dd",current[offset(name)]);
+    lastPresetId = id;
+    notice.textContent = describeOmissions(preset, config);
+    if (commitView(config, id)) status("Changes ready to download.");
+  }
+
+  function downloadCopy() {
+    const saved = {...data, ...view, source, presets};
+    const copy = document.documentElement.cloneNode(true);
+    const savedRoot = copy.querySelector('[data-renderer="renderStacked"]');
+    // Rebuild all interactive controls when the copy opens. Keep one payload and the original report details.
+    savedRoot.querySelector(".stacked-ui").remove();
+    savedRoot.querySelector(".stacked-report-details").removeAttribute("open");
+    savedRoot.querySelector('script[type="application/json"]').textContent =
+      JSON.stringify(saved).replace(/</g, "\\u003c");
+    const blob = new Blob(["<!doctype html>\n", copy.outerHTML], {type: "text/html;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const link = node(document.body, "a");
+    link.href = url;
+    link.download = "Stacked-Values-updated.html";
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status("Updated HTML download started.");
+  }
+
+  const ui = node(root, "div", null, "stacked-ui");
+  root.insertBefore(ui, reportDetails ?? originalPayload);
+  const toolbar = node(ui, "div", null, "stacked-toolbar");
+  const presetPicker = field(toolbar, "Preset", "select");
+  presetPicker.onchange = () => applyPreset(presetPicker.value);
+  const configure = button(toolbar, "Configure", () => openEditor(configure), "stacked-primary");
+  button(toolbar, "Download updated HTML", downloadCopy);
+  const downloadStatus = node(toolbar, "span", null, "stacked-status");
+  downloadStatus.setAttribute("role", "status");
+  const notice = node(ui, "p", null, "stacked-notice");
+  notice.setAttribute("role", "status");
+  const skipped = rows.length - ordered.length;
+  if (skipped) {
+    node(ui, "p", "Skipped " + skipped.toLocaleString() + (skipped === 1 ? " row" : " rows") +
+      " with missing or invalid % Time readings.", "stacked-notice");
+  }
+  const tableArea = node(ui, "div", null, "stacked-table-area");
+  const editor = node(ui, "dialog", null, "stacked-editor");
+  editor.setAttribute("aria-labelledby", "stacked-editor-title");
+  let editorTrigger;
+  editor.addEventListener("close", () => {
+    (editorTrigger.isConnected ? editorTrigger : configure).focus();
+  });
+
+  function renderToolbar() {
+    options(presetPicker, [["", "Custom view"], ...sortedPresets(presets).map(item => [item.id, item.name])],
+      view.active ?? "");
+    presetPicker.options[0].disabled = true;
+    presetPicker.disabled = !presets.length;
+  }
+
+  function renderTable(focusPageControl) {
+    tableArea.replaceChildren();
+    if (!view.selected.length) {
+      const empty = node(tableArea, "div", null, "stacked-empty");
+      node(empty, "p", "Choose which columns to show in the event table.");
+      const choose = button(empty, "Choose columns", () => openEditor(choose));
+      return;
+    }
+    if (!ordered.length) {
+      node(tableArea, "p", "The event table needs at least one numeric % Time reading in the current view.");
+      return;
+    }
+
+    const strip = node(tableArea, "div", null, "stacked-table-strip");
+    const count = node(strip, "span", events.length.toLocaleString() + " events · " +
+      rows.length.toLocaleString() + " filtered rows · " + view.mode);
+    count.setAttribute("role", "status");
+    const pages = Math.ceil(events.length / pageSize);
+    if (pages > 1) {
+      const pagination = node(strip, "nav", null, "stacked-pagination");
+      pagination.setAttribute("aria-label", "Event pages");
+      const previous = button(pagination, "Previous", () => {page--; renderTable("previous");});
+      previous.disabled = page === 0;
+      node(pagination, "span", "Page " + (page + 1) + " of " + pages);
+      const next = button(pagination, "Next", () => {page++; renderTable("next");});
+      next.disabled = page + 1 === pages;
+      if (focusPageControl) {
+        const focusNext = focusPageControl === "next" ? !next.disabled : previous.disabled;
+        (focusNext ? next : previous).focus();
       }
     }
+    if (!events.length) {
+      node(tableArea, "p", "No events match this stacking mode.");
+      return;
+    }
+
+    const scroll = node(tableArea, "div", null, "stacked-scroll");
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "Scrollable event table");
+    const table = node(scroll, "table");
+    table.setAttribute("aria-label", "Stacked event table");
+    const head = node(node(table, "thead"), "tr");
+    [...timingHeaders, ...view.selected].forEach(name => {
+      node(head, "th", name).scope = "col";
+    });
+    const body = node(table, "tbody");
+    const details = node(tableArea, "details", null, "stacked-source-details");
+    node(details, "summary", "Selected source row");
+    const values = node(details, "dl");
+    let selectedRow;
+    let focusRow;
+
+    function showSource(row) {
+      values.replaceChildren();
+      details.hidden = !row;
+      if (!row) return;
+      const anchor = view.selected[0];
+      for (const name of [timeColumn, anchor, ...columns.filter(c => c !== timeColumn && c !== anchor)]) {
+        node(values, "dt", name);
+        node(values, "dd", row[offsets.get(name)]);
+      }
+    }
+
+    let current = null;
+    for (const event of events.slice(page * pageSize, (page + 1) * pageSize)) {
+      const tr = node(body, "tr");
+      tr.tabIndex = -1;
+      const isSelected = event.row[0] === source;
+      tr.setAttribute("aria-selected", String(isSelected));
+      if (isSelected) {
+        selectedRow = tr;
+        current = event.row;
+      }
+      tr.onclick = () => {
+        selectedRow?.setAttribute("aria-selected", "false");
+        tr.setAttribute("aria-selected", "true");
+        focusRow.tabIndex = -1;
+        tr.tabIndex = 0;
+        focusRow = tr;
+        selectedRow = tr;
+        source = event.row[0];
+        showSource(event.row);
+        details.open = true;
+      };
+      tr.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          tr.click();
+        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          const next = event.key === "ArrowUp" ? tr.previousElementSibling : tr.nextElementSibling;
+          if (!next) return;
+          event.preventDefault();
+          tr.tabIndex = -1;
+          next.tabIndex = 0;
+          focusRow = next;
+          next.focus();
+        }
+      };
+      node(tr, "td", event.elapsed);
+      node(tr, "td", event.delta);
+      view.selected.forEach(name => node(tr, "td", event.row[offsets.get(name)]));
+    }
+    focusRow = selectedRow ?? body.firstElementChild;
+    focusRow.tabIndex = 0;
+    showSource(current);
   }
-  update(false);
+
+  function openEditor(trigger) {
+    editorTrigger = trigger;
+    editor.replaceChildren();
+    const draft = {...view, selected: view.selected.slice(), exclusions: view.exclusions.slice()};
+    let library = presets.slice();
+    let targetId = view.active ?? lastPresetId ?? "";
+    let managedChanges = false;
+
+    const body = node(editor, "div", null, "stacked-editor-body");
+    node(body, "h2", "Configure table").id = "stacked-editor-title";
+    const mode = field(body, "View mode", "select");
+    options(mode, viewModes.map(value => [value, value]), draft.mode);
+
+    const lists = node(body, "div", null, "stacked-column-lists");
+    const availablePanel = node(lists, "div");
+    const search = field(availablePanel, "Find columns", "input");
+    search.type = "search";
+    const available = field(availablePanel, "Available columns", "select");
+    available.size = 5;
+    function addColumn() {
+      if (available.selectedIndex < 0) return;
+      const name = available.value;
+      draft.selected.push(name);
+      renderColumns(name);
+    }
+    const add = button(availablePanel, "Add column", addColumn);
+    available.ondblclick = addColumn;
+    available.onchange = () => {add.disabled = available.selectedIndex < 0;};
+
+    const displayedPanel = node(lists, "div");
+    const displayed = field(displayedPanel, "Displayed columns", "select");
+    displayed.size = 5;
+    const columnActions = node(displayedPanel, "div", null, "stacked-actions");
+    const up = button(columnActions, "Move up", () => moveColumn(-1));
+    const down = button(columnActions, "Move down", () => moveColumn(1));
+    const remove = button(columnActions, "Remove", () => {
+      const index = displayed.selectedIndex;
+      draft.selected.splice(index, 1);
+      renderColumns(draft.selected[Math.min(index, draft.selected.length - 1)]);
+    });
+    const exclude = field(displayedPanel, "Exclude from change detection", "input");
+    exclude.type = "checkbox";
+    exclude.parentElement.classList.add("stacked-exclusion");
+    exclude.onchange = () => {
+      draft.exclusions = exclude.checked ? [...draft.exclusions, displayed.value]
+        : draft.exclusions.filter(name => name !== displayed.value);
+      renderColumns(displayed.value);
+    };
+
+    function renderAvailable() {
+      const query = search.value.trim().toLowerCase();
+      const shown = new Set(draft.selected);
+      const visible = fields.filter(name => !shown.has(name) && name.toLowerCase().includes(query));
+      options(available, visible.map(name => [name, name]), visible.includes(available.value)
+        ? available.value : visible[0]);
+      add.disabled = available.selectedIndex < 0;
+    }
+
+    function renderColumnActions() {
+      const index = displayed.selectedIndex;
+      columnActions.hidden = index < 0;
+      up.disabled = index <= 0;
+      down.disabled = index < 0 || index === draft.selected.length - 1;
+      exclude.parentElement.hidden = draft.mode !== "Stacked by All" || index < 0;
+      exclude.checked = draft.exclusions.includes(displayed.value);
+      exclude.disabled = !exclude.checked && draft.exclusions.length >= draft.selected.length - 1;
+    }
+
+    function renderColumns(focused) {
+      draft.exclusions = trimExclusions(draft);
+      renderAvailable();
+      options(displayed, draft.selected.map((name, index) => [name, name +
+        (index === 0 ? " · Anchor" : "") + (draft.mode === "Stacked by All" && draft.exclusions.includes(name)
+          ? " · Excluded" : "")]), focused ?? draft.selected[0]);
+      renderColumnActions();
+    }
+
+    function moveColumn(step) {
+      const index = displayed.selectedIndex;
+      const name = draft.selected[index];
+      draft.selected[index] = draft.selected[index + step];
+      draft.selected[index + step] = name;
+      renderColumns(name);
+    }
+
+    search.oninput = renderAvailable;
+    displayed.onchange = renderColumnActions;
+    mode.onchange = () => {
+      draft.mode = mode.value;
+      renderColumns(displayed.value);
+    };
+
+    const management = node(body, "details", null, "stacked-preset-editor");
+    node(management, "summary", "Manage presets");
+    const target = field(management, "Manage preset", "select");
+    const name = field(management, "Preset name", "input");
+    target.onchange = () => {
+      targetId = target.value;
+      renderPresetManager();
+    };
+    const presetActions = node(management, "div", null, "stacked-actions");
+    button(presetActions, "Save as new preset", () => savePreset("new"));
+    const update = button(presetActions, "Update preset", () => savePreset("update"));
+    const rename = button(presetActions, "Rename", () => savePreset("rename"));
+    const removePreset = button(presetActions, "Delete", () => {
+      confirmation.hidden = false;
+      prompt.textContent = "Delete “" + library.find(item => item.id === targetId).name + "” from this report?";
+      confirmDelete.focus();
+    }, "stacked-danger");
+    const feedback = node(management, "p", null, "stacked-notice");
+    feedback.setAttribute("role", "status");
+    const confirmation = node(management, "div", null, "stacked-actions stacked-confirmation");
+    const prompt = node(confirmation, "span");
+    const confirmDelete = button(confirmation, "Delete preset", () => {
+      library = library.filter(item => item.id !== targetId);
+      if (draft.active === targetId) draft.active = null;
+      targetId = "";
+      managedChanges = true;
+      renderPresetManager("Preset removed. Apply to keep the change.");
+      target.focus();
+    }, "stacked-danger");
+    button(confirmation, "Keep preset", () => {confirmation.hidden = true; removePreset.focus();});
+
+    function renderPresetManager(message = "") {
+      const targetPreset = library.find(item => item.id === targetId);
+      options(target, [["", "Choose a preset"], ...sortedPresets(library).map(item => [item.id, item.name])],
+        targetPreset?.id ?? "");
+      target.disabled = !library.length;
+      name.value = targetPreset?.name ?? "";
+      update.disabled = rename.disabled = removePreset.disabled = !targetPreset;
+      confirmation.hidden = true;
+      feedback.textContent = message;
+    }
+
+    function savePreset(action) {
+      const previous = library.find(item => item.id === targetId);
+      const updatedName = action === "update" ? previous.name : name.value.trim();
+      if (!updatedName || [...updatedName].length > presetNameLimit ||
+          /[\p{C}\p{Z}]/u.test(updatedName.replaceAll(" ", ""))) {
+        feedback.textContent = "Enter a preset name with 1–" + presetNameLimit + " printable characters.";
+        name.focus();
+        return;
+      }
+      if (action !== "update" && library.some(item => (action === "new" || item.id !== previous.id) &&
+          nameComparison.compare(item.name, updatedName) === 0)) {
+        feedback.textContent = "A preset with this name already exists.";
+        name.focus();
+        return;
+      }
+      if (action !== "rename" && !draft.selected.length) {
+        feedback.textContent = "Add a display column before saving this preset.";
+        search.focus();
+        return;
+      }
+
+      // Keep legacy settings when only renaming an existing preset.
+      const preset = action === "rename" ? {...previous, name: updatedName} : {
+        id: action === "new" ? "offline-" + crypto.randomUUID() : previous.id,
+        revision: action === "new" ? 1 : previous.revision + 1,
+        name: updatedName,
+        columns: draft.selected.slice(),
+        exclusions: draft.exclusions.slice(),
+        view_mode: draft.mode,
+      };
+      library = action === "new" ? [...library, preset]
+        : library.map(item => item.id === preset.id ? preset : item);
+      targetId = preset.id;
+      if (action !== "rename") draft.active = preset.id;
+      managedChanges = true;
+      renderPresetManager("Preset ready. Apply to keep the change.");
+    }
+
+    const footer = node(editor, "div", null, "stacked-editor-footer");
+    button(footer, "Cancel", () => editor.close());
+    button(footer, "Apply", () => {
+      presets = library;
+      const candidates = sortedPresets(presets);
+      const preferred = candidates.find(preset => preset.id === draft.active);
+      const matches = preset => draft.selected.length &&
+        sameSettings(draft, settingsFromPreset(preset, draft.mode));
+      const active = preferred && matches(preferred) ? preferred : candidates.find(matches);
+      lastPresetId = targetId || active?.id || null;
+      notice.textContent = active ? describeOmissions(active, draft) : "";
+      editor.close();
+      if (commitView(draft, active?.id ?? null) || managedChanges) status("Changes ready to download.");
+    }, "stacked-primary");
+
+    renderColumns();
+    renderPresetManager();
+    editor.showModal();
+    mode.focus();
+  }
+
+  view.exclusions = trimExclusions(view);
+  const initialPreset = presets.find(preset => preset.id === view.active);
+  if (initialPreset && sameSettings(view, settingsFromPreset(initialPreset, view.mode))) {
+    notice.textContent = describeOmissions(initialPreset, view);
+  } else {
+    view.active = null;
+  }
+  renderToolbar();
+  rebuildEvents();
+  renderTable();
 }

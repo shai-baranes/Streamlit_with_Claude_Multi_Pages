@@ -72,7 +72,7 @@ def widget(app, kind, label):
 
 def page(columns):
     app = AppTest.from_file(str(ROOT / "pages" / PAGE))
-    app.session_state["df_full"] = pd.DataFrame({c: [0, 1] for c in ["Seconds", *columns]})
+    app.session_state["df_full"] = pd.DataFrame({c: [0, 1] for c in ["% Time", *columns]})
     return app.run()
 
 
@@ -189,7 +189,7 @@ def test_update_and_confirm_delete_from_page(store):
 def test_presets_survive_navigation_and_clear(store):
     preset = store.save("Flight", ["B", "A"], ["B"])
     app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
-    app.session_state["df_full"] = pd.DataFrame({"Seconds": [0], "A": [1], "B": [2]})
+    app.session_state["df_full"] = pd.DataFrame({"% Time": [0], "A": [1], "B": [2]})
     app.switch_page(f"pages/{PAGE}").run()
     widget(app, "selectbox", "Saved presets").select(preset.id).run()
     widget(app, "button", "Apply preset").click().run()
@@ -201,7 +201,7 @@ def test_presets_survive_navigation_and_clear(store):
     widget(app, "button", "Clear dataset").click().run()
     assert "df_full" not in app.session_state
     assert store.list() == [preset]
-    app.session_state["df_full"] = pd.DataFrame({"Seconds": [0], "A": [1], "B": [2]})
+    app.session_state["df_full"] = pd.DataFrame({"% Time": [0], "A": [1], "B": [2]})
     app.switch_page(f"pages/{PAGE}").run()
     assert widget(app, "selectbox", "Saved presets").options == ["Flight"]
     assert widget(app, "multiselect", "Select columns to display").value == []

@@ -142,9 +142,7 @@ def test_two_line_opt_in_and_isolated_sessions(monkeypatch, tmp_path):
 
 def test_charts_report_covers_filtered_view(monkeypatch):
     reports = collect_documents(monkeypatch)
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", [*ALWAYS_LOAD_COLUMNS, "Date"])
-    # Use the same date-only text as the operational sample exports.
-    frame["% Time"] = frame["Date"].dt.strftime("%d/%m/%Y")
+    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
     # Each independent AppTest runtime owns its component registry.
     monkeypatch.delitem(sys.modules, "framework.measured_chart", raising=False)
     app = AppTest.from_file(str(next((ROOT / "pages").glob("*Charts (14).py"))))
@@ -165,28 +163,18 @@ def test_charts_report_covers_filtered_view(monkeypatch):
     assert f"Showing {frame.Region.eq(region).sum():,} of {len(frame):,} records" in report
 
 
-def test_charts_profit_time_dates_and_invalid_values(monkeypatch):
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", [*ALWAYS_LOAD_COLUMNS, "Date"]).head(3)
-    frame["MonthNum"] = [2, 2, 3]
-    frame["Month"] = ["Feb", "Feb", "Mar"]
-    frame["% Time"] = ["03/02/2022", "04/02/2022", "invalid"]
-    frame["Profit"] = [10, 20, 1_000]
+def test_charts_without_sales_date_keep_other_charts(monkeypatch):
+    selected = ["% Time", *(column for column in ALWAYS_LOAD_COLUMNS if column != "Date")]
+    frame = load_projection(ROOT / "synthetic_sales_data_real_header.csv", selected)
     monkeypatch.delitem(sys.modules, "framework.measured_chart", raising=False)
     app = AppTest.from_file(str(next((ROOT / "pages").glob("*Charts (14).py"))))
     app.session_state["df_full"] = frame
     app.run(timeout=30)
     assert not app.exception
-    assert any("(1 of 3 rows)" in warning.value for warning in app.warning)
+    assert any("Load the sales Date column" in info.value for info in app.info)
     charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
-    profit = next(chart for chart in charts if chart["layout"]["title"]["text"] == "Aggregated Profit — Monthly")
-    assert profit["data"][0]["x"] == ["2022-02-28T00:00:00"]
-    assert profit["data"][0]["y"] == [30]
-    assert app.session_state["df_full"]["% Time"].tolist() == ["03/02/2022", "04/02/2022", "invalid"]
-
-    app.session_state["df_full"] = frame.assign(**{"% Time": "invalid"})
-    app.run(timeout=30)
-    assert not app.exception
-    assert any("needs at least one valid % Time date" in info.value for info in app.info)
+    assert charts
+    assert all("Aggregated Profit" not in chart["layout"].get("title", {}).get("text", "") for chart in charts)
 
 
 def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):

@@ -1,12 +1,14 @@
-import streamlit as st
+import streamlit
+from functools import cache
 # Namespace widget persistence so legacy pages retain independent selections.
 from framework.state import current_html_export, ui
 st = ui(__file__)
 import pandas as pd
-from framework.analysis import chronological_order
+import numpy as np
+from framework.data import inspect_report_time_origin, numeric_elapsed_seconds
 from framework.stacked_presets import MAX_NAME_LENGTH, VIEW_MODES, PresetError, PresetStore
 
-from utils import inject_css, require_data, sidebar_filters, render_csv_metadata
+from utils import REPORT_TIME_COLUMN, inject_css, require_data, sidebar_filters, render_csv_metadata
 from st_aggrid import AgGrid, GridOptionsBuilder, DataReturnMode, JsCode
 # Bound grid transport while retaining the selected source-row preview.
 from framework.grid import AgGrid
@@ -22,18 +24,27 @@ st = st.exportable_page(
 st.title("📈 Stacked Values")
 render_csv_metadata()
 
-TIME_COLUMN_CANDIDATES = ["Seconds"]
-DELTA_SECONDS_COLUMN = "Dt [seconds]"
+ELAPSED_COLUMN = "Seconds elapsed"
+DELTA_COLUMN = "Dt [ms]"
 
 
-def get_time_column(df: pd.DataFrame) -> str:
-    for col in TIME_COLUMN_CANDIDATES:
-        if col in df.columns:
-            return col
-    message = "Select the Seconds field on the upload page to use this table."
-    st.info(message)
-    st.stop(batch_skip=message)
-    raise KeyError("Could not find the Seconds column in the dataframe.")
+def get_time_origin():
+    dataset = st.session_state.get("dataset")
+    if dataset is None:
+        return numeric_elapsed_seconds(df_full[time_col]).min()
+
+    # Projection controls reset on Apply. Keep the origin with the private file
+    # so applying a different interval uses the same reference reading.
+    cached = streamlit.session_state.get("stacked-time-origin")
+    if cached is not None and cached[0] == dataset.source:
+        return cached[1]
+    if dataset.seconds_range is None:
+        minimum = numeric_elapsed_seconds(df_full[time_col]).min()
+        origin = float(minimum) if pd.notna(minimum) else None
+    else:
+        origin = inspect_report_time_origin(dataset.source, time_col, dataset.header)
+    streamlit.session_state["stacked-time-origin"] = (dataset.source, origin)
+    return origin
 
 
 def init_state() -> None:
@@ -105,19 +116,10 @@ def clear_preset_name() -> None:
     st.set_widget_value("preset_name", "")
 
 
-def add_dt_seconds_column(out: pd.DataFrame, time_col: str) -> pd.DataFrame:
-    out = out.copy()
-    # The duplicated page treats Seconds as elapsed numeric time and preserves
-    # fractional differences such as the sample dataset's 0.5-second cadence.
-    elapsed_seconds = pd.to_numeric(out[time_col], errors="coerce")
-    out[DELTA_SECONDS_COLUMN] = elapsed_seconds.diff().round(3)
-    out[DELTA_SECONDS_COLUMN] = out[DELTA_SECONDS_COLUMN].astype(object)
-
-    if not out.empty:
-        out.iloc[0, out.columns.get_loc(DELTA_SECONDS_COLUMN)] = "-"
-
-    out.insert(2, DELTA_SECONDS_COLUMN, out.pop(DELTA_SECONDS_COLUMN))
-    return out
+def rounded_milliseconds(later, earlier):
+    # Allow for binary subtraction error at exact half-millisecond boundaries.
+    error_ms = (abs(later) + abs(earlier)) * np.finfo(float).eps * 1000
+    return np.floor((later - earlier) * 1000 + error_ms + 0.5)
 
 
 @st.cache_data(show_spinner=False)
@@ -126,46 +128,35 @@ def build_view_cached(
     selected_columns: tuple[str, ...],
     view_mode: str,
     exclusion_cols: tuple[str, ...],
+    seconds: pd.Series,
+    origin: float,
 ) -> pd.DataFrame:
-    if not selected_columns:
-        return pd.DataFrame()
-
-    time_col = get_time_column(df)
-    # Numeric ordering prevents negative elapsed values when upstream sales
-    # normalization has grouped rows by repeated dates.
-    df = chronological_order(df, time_col, numeric=True)
+    # Sort just the time series and project only the displayed signal columns.
+    seconds = seconds.dropna().sort_values(kind="stable")
+    df = df.loc[seconds.index, list(selected_columns)]
     anchor_col = selected_columns[0]
-    data_cols = [c for c in selected_columns if c != time_col]
-    compare_cols = [c for c in data_cols if c not in exclusion_cols]
-
-    if not compare_cols and data_cols:
-        compare_cols = [data_cols[0]]
-
-    extra_cols = [c for c in selected_columns[1:] if c not in {time_col, anchor_col}]
-    result_cols = [time_col, anchor_col] + extra_cols
 
     if view_mode == "Full":
-        out = df.loc[:, result_cols].copy()
-
+        out = df
     elif view_mode == "Stacked by Left":
         mask = df[anchor_col].ne(df[anchor_col].shift())
-        out = df.loc[mask, result_cols].copy()
-
+        out = df.loc[mask]
     elif view_mode == "Stacked by All":
-        if not data_cols:
-            out = df.loc[:, result_cols].copy()
-        else:
-            changed_mask = df[compare_cols].ne(df[compare_cols].shift()).any(axis=1)
-            out = df.loc[changed_mask, result_cols].copy()
-
+        compare_cols = [c for c in selected_columns if c not in exclusion_cols] or [anchor_col]
+        compared = df[compare_cols]
+        out = df.loc[compared.ne(compared.shift()).any(axis=1)]
     else:
         raise ValueError(f"Unsupported view mode: {view_mode}")
 
+    displayed_times = seconds.loc[out.index]
+    # Compute differences before rounding, including across omitted source rows.
+    elapsed_ms = rounded_milliseconds(displayed_times, origin)
+    delta_ms = rounded_milliseconds(displayed_times, displayed_times.shift())
+    out = out.copy(deep=False)
+    out.insert(0, ELAPSED_COLUMN, elapsed_ms / 1000)
+    # A single text dtype keeps the dash and millisecond values Arrow-compatible.
+    out.insert(1, DELTA_COLUMN, delta_ms.astype("Int64").astype("string").fillna("-"))
     out.insert(0, "_source_row", out.index.astype(str))
-
-    if time_col in out.columns:
-        out = add_dt_seconds_column(out, time_col)
-
     return out.reset_index(drop=True)
 
 
@@ -244,8 +235,6 @@ def build_restore_and_scroll_js(selected_source_row: str | None) -> JsCode | Non
 
 def configure_grid(
     view_df: pd.DataFrame,
-    time_col: str,
-    selected_columns: list[str],
     restore_scroll_js: JsCode | None,
 ) -> dict:
     gb = GridOptionsBuilder.from_dataframe(view_df)
@@ -254,30 +243,20 @@ def configure_grid(
         min_column_width=60,
         maxWidth=140,
         resizable=True,
-        sortable=True,
+        sortable=False,
         filterable=False,
         editable=False,
     )
 
     gb.configure_column("_source_row", hide=True)
     gb.configure_column(
-        time_col, width=130, minWidth=100, maxWidth=180, pinned="left", sort="asc"
+        ELAPSED_COLUMN, width=155, minWidth=130, maxWidth=190, pinned="left",
+        valueFormatter=JsCode("function(params) { const value = Number(params.value); return value === 0 ? '0' : value.toFixed(3); }"),
     )
-
-    if DELTA_SECONDS_COLUMN in view_df.columns:
-        # Pin the derived delta beside Seconds so AgGrid draws its pinned-column
-        # separator after Dt [seconds], keeping the two time fields together.
-        gb.configure_column(
-            DELTA_SECONDS_COLUMN,
-            width=105,
-            minWidth=95,
-            maxWidth=130,
-            pinned="left",
-        )
-
-    for col in selected_columns:
-        if col != time_col and col in view_df.columns:
-            gb.configure_column(col, width=85, minWidth=60, maxWidth=120)
+    # The timing columns both stay pinned as the user scrolls through signals.
+    gb.configure_column(DELTA_COLUMN, width=105, minWidth=95, maxWidth=130, pinned="left")
+    for col in view_df.columns[3:]:
+        gb.configure_column(col, width=85, minWidth=60, maxWidth=120)
 
     gb.configure_selection(
         selection_mode="single",
@@ -302,9 +281,19 @@ init_state()
 
 df_full = require_data()
 df_filtered = sidebar_filters(df_full)
-time_col = get_time_column(df_filtered)
+time_col = next((col for col in df_full if REPORT_TIME_COLUMN.fullmatch(col)), None)
+if time_col is None:
+    message = "Load a CSV with a numeric % Time column to use this table."
+    st.info(message)
+    st.stop(batch_skip=message)
 
-selectable_columns = [c for c in df_filtered.columns if c != time_col]
+selectable_columns = [c for c in df_filtered if c not in {time_col, ELAPSED_COLUMN, DELTA_COLUMN, "_source_row"}]
+
+
+@cache
+def filtered_times():
+    # A single script run can render both the live table and the offline export.
+    return numeric_elapsed_seconds(df_filtered[time_col])
 
 
 def select_preset(presets) -> None:
@@ -492,7 +481,7 @@ def render_stacked_table() -> None:
         key="selected_columns_widget",
         on_change=on_selected_columns_change,
         args=("selected_columns_widget", "selected_columns_ordered"),
-        help="The first selected column is the anchor column. Seconds and Dt [seconds] are always shown on the left.",
+        help="The first selected column is the anchor column. Seconds elapsed and Dt [ms] stay pinned on the left.",
     )
 
     mode_col, _ = st.columns([1, 5])
@@ -522,6 +511,14 @@ def render_stacked_table() -> None:
         st.info("No column selected. Table is intentionally empty.")
         return
 
+    seconds = filtered_times()
+    invalid_count = int(seconds.isna().sum())
+    if invalid_count:
+        st.warning(f"Skipped {invalid_count:,} rows with missing or invalid % Time readings.")
+    if not seconds.notna().any():
+        st.info("The event table needs at least one numeric % Time reading in the current view.")
+        return
+
     anchor_col = selected_columns[0]
     view_mode = st.session_state["view_mode"]
     exclusion_cols = tuple(
@@ -534,6 +531,8 @@ def render_stacked_table() -> None:
         selected_columns=tuple(selected_columns),
         view_mode=view_mode,
         exclusion_cols=exclusion_cols,
+        seconds=seconds,
+        origin=get_time_origin(),
     )
 
     if (
@@ -562,8 +561,6 @@ def render_stacked_table() -> None:
 
     grid_options = configure_grid(
         view_df=view_df,
-        time_col=time_col,
-        selected_columns=selected_columns,
         restore_scroll_js=restore_scroll_js,
     )
 
@@ -601,15 +598,20 @@ def render_stacked_table() -> None:
 
     if selected_full_row is not None:
         st.markdown("**Selected source row**")
-        st.dataframe(selected_full_row, use_container_width=True)
+        st.dataframe(selected_full_row, width="stretch")
     
 
     # ── Download ──────────────────────────────────────────────────────────────────
     # Generate the full export only after an explicit request.
     if st.button("Prepare CSV export"):
+        # Match the grid's elapsed display in the CSV, and omit the internal row ID.
+        csv_view = visible_df.reindex(columns=view_df.columns[1:])
+        csv_view[ELAPSED_COLUMN] = csv_view[ELAPSED_COLUMN].map(
+            lambda value: "0" if float(value) == 0 else f"{float(value):.3f}"
+        )
         st.download_button(
             label="⬇️ Download filtered data as CSV",
-            data=visible_df.to_csv(index=False).encode("utf-8"),
+            data=csv_view.to_csv(index=False).encode("utf-8"),
             file_name="filtered_sales_data.csv",
             mime="text/csv",
         )
@@ -629,5 +631,7 @@ else:
     finally:
         st.end_export_exclusion()
     from framework.stacked_export import export_stacked_table
-    export_stacked_table(report, df_filtered, st.session_state)
+    export_stacked_table(
+        report, df_filtered, st.session_state, time_col, filtered_times(), get_time_origin()
+    )
 st.finish_html_export() # end section of HTML export (started as: 'st = st.exportable_page(title="Stacked Values")' - usually end of file)

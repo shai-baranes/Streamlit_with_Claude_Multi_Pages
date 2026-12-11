@@ -55,9 +55,8 @@ sort. The shared-X and normalized charts support fresh two-click measurements
 and full screen. Settings reflect the export run. After changing the live page,
 export again to save the new view. The animated geo-trace is omitted.
 
-The **Aggregated Profit over Time** chart reads `% Time` as day-first dates
-in `DD/MM/YYYY` format, as supplied in the current samples. It reports missing
-or invalid dates and excludes those rows from this chart.
+The **Aggregated Profit over Time** chart uses the sales `Date` column. Load
+`Date` to see daily, weekly, monthly, or quarterly profit totals.
 
 For another page using `st = ui(__file__)`, add these two lines around its
 report content, starting after the dataset check and before filters:
@@ -579,7 +578,7 @@ Example operational CSV with two illustrative measurement columns and a placehol
 % step 10.000 ms
 % slot time : 15:32:41.152 927 - 15:37:42.570 286
 % Time,Valve state,Temperature
-sample-time-001,open,23.5
+36181.801711,open,23.5
 ```
 
 The CSV metadata panel shows the subset and source path, start time `08/12/2026 15:32:41`, step `10ms`, slot `15:32:41 - 15:37:42`, and duration `05:01 minutes`. Duration uses the displayed whole seconds of the slot and wraps across midnight. Tabs and repeated spaces are accepted between format elements. Spaces inside Windows paths are preserved. Metadata fields are optional and each stamp line is bounded by Python's CSV field size limit.
@@ -636,14 +635,31 @@ Local verification: 40 pytest checks passed; all Python pages compiled and `git 
 
 ### Investigate a Seconds export offline
 
-On Stacked Values Enhanced Seconds the downloaded HTML opens with the current
-ordered columns, stacking mode, exclusions and selected source row. It embeds
-all loaded fields for all rows matching the current sidebar filters, including
-fields hidden in the live table. Use Add column, Move up/down or Remove to
-change the anchor and displayed fields. Change modes, apply an embedded saved
-preset, sort by a heading, page through events, or select a row to inspect its
-source values. Sidebar filters describe the exported population. Preset edits
-are made on the live page. The encoded interactive payload is limited to
+On **Stacked Values Enhanced Seconds**, numeric `% Time` readings are elapsed
+seconds with fractional seconds. The pinned **Seconds elapsed** column shows
+time relative to the earliest valid reading in the original CSV. Its zero
+stays fixed when you change the upload interval, filters, or stacking mode.
+The pinned **Dt [ms]** column shows the gap between consecutive displayed
+events, with a dash on the first event. Both columns display millisecond
+resolution. Timestamp precision is retained during subtraction. Events stay
+in chronological order and rows without a valid reading are omitted.
+
+The downloaded HTML opens with the current ordered columns, stacking mode,
+exclusions, and selected source row. Use **Preset** to switch saved views.
+Open **Configure** to search for columns, reorder them, or change the stacking
+mode. The first displayed column is the anchor. **Apply** updates the table
+and **Cancel** discards edits. Open **Manage presets** inside the editor to
+save, update, rename, or delete a preset, then apply the changes.
+
+**Download updated HTML** saves the applied view and its preset library into
+another editable file. Open that copy directly in a browser to keep working
+offline. Preset changes are saved with the report copy. The live dashboard has
+its own shared library.
+
+Select an event to see its original source values. **Report details** shows
+the metadata and sidebar filters applied at export. The file contains all
+loaded fields for those filtered rows, including columns hidden in the live
+table. The encoded interactive payload is limited to
 32 MiB by default (DASHBOARD_MAX_INTERACTIVE_EXPORT_MB). Narrow the filters or
 load fewer columns if the report exceeds this limit. Table-only exports use
 embedded JavaScript and do not require Plotly or an internet connection.

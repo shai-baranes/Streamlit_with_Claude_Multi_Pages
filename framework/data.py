@@ -8,6 +8,7 @@ import shutil
 import threading
 import time
 import uuid
+import numpy as np
 import pandas as pd
 import psutil
 from framework.config import ROOT, MAX_UPLOAD_MB, MAX_FRAME_MB, TTL_SECONDS, MAX_PROCESS_MB
@@ -135,6 +136,22 @@ def _read_csv_chunks(path, header, **options):
             yield from chunks
 
 
+def numeric_elapsed_seconds(series):
+    values = pd.to_numeric(series, errors='coerce').astype('float64')
+    return values.where(np.isfinite(values))
+
+
+def inspect_report_time_origin(path, column, header=None):
+    """Find the earliest reading even when the loaded projection has a row interval."""
+    header = header or inspect_source(path)
+    origin = None
+    for chunk in _read_csv_chunks(path, header, usecols=[column], dtype=str, chunksize=100000):
+        minimum = numeric_elapsed_seconds(chunk[column]).min()
+        if pd.notna(minimum) and (origin is None or minimum < origin):
+            origin = float(minimum)
+    return origin
+
+
 def inspect_numeric_range(path, column='Seconds', header=None):
     """Scan one field only so the upload form can offer a bounded range slider."""
     header = header or inspect_source(path)
@@ -201,7 +218,7 @@ def load_projection(path, selected, parquet=False, seconds_range=None, header=No
         chunks, memory = [], 0
         # Keep each parser chunk near 100,000 cells even for very wide selections.
         read_columns = selected if seconds_range is None or 'Seconds' in selected else selected + ['Seconds']
-        # Keep numeric-looking time tokens and their precision until a date format is known.
+        # Preserve the original elapsed-seconds reading for source-row details and exports.
         time_column = header.report_time
         dtype = {time_column: str} if time_column in read_columns else None
         for chunk in _read_csv_chunks(path, header, usecols=read_columns, dtype=dtype,

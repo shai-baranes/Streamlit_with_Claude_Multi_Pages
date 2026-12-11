@@ -237,8 +237,9 @@ def test_stacked_selection_and_initial_mode():
 )
 def test_stacked_exclusion_survives_full_mode_round_trip(page_name):
     app = AppTest.from_file(str(ROOT / "pages" / page_name))
+    sample = "synthetic_sales_data_real_header.csv" if "Seconds" in page_name else "synthetic_sales_data.csv"
     app.session_state["df_full"] = load_projection(
-        ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS
+        ROOT / sample, [*ALWAYS_LOAD_COLUMNS, "% Time"]
     )
     app.run(timeout=30)
     next(w for w in app.multiselect if w.label == "Select columns to display").set_value(

@@ -22,7 +22,8 @@ render_csv_metadata()
 df_full = require_data()
 # Sales views require their original schema; generic CSVs use Engineering Explorer.
 from framework.config import ALWAYS_LOAD_COLUMNS
-_missing = set(ALWAYS_LOAD_COLUMNS) - set(df_full.columns)
+# Only the calendar profit chart needs the optional sales Date field.
+_missing = set(ALWAYS_LOAD_COLUMNS) - {"Date"} - set(df_full.columns)
 if _missing:
     st.info("This sales view needs: " + ", ".join(sorted(_missing)) + ". Use Engineering Explorer for other schemas.")
     st.stop()
@@ -178,83 +179,86 @@ st.plotly_chart(fig_box, use_container_width=True)
 # ROW 4: Profit over Time
 # ══════════════════════════════════════════════
 st.subheader("📉 Aggregated Profit over Time")
-tutorial_box("""
-<b>📘 Tutorial: Time-axis aggregation</b><br>
-Parsed <code>% Time</code> dates are grouped into regular intervals.
-<code>.cumsum()</code> gives a running total. <code>go.Figure + add_trace()</code>
-overlays bars and a line on the same axes.
-""")
-
-p1, p2, p3 = st.columns(3)
-with p1:
-    profit_freq = st.radio("Granularity", ["Daily","Weekly","Monthly","Quarterly"], index=2, horizontal=True, key="profit_freq")
-with p2:
-    profit_breakdown = st.selectbox("Color breakdown", ["None","Category","Region","Segment","Channel"], key="profit_breakdown")
-with p3:
-    show_cumulative = st.checkbox("Cumulative", value=False, key="profit_cumul")
-
-freq_map   = {"Daily":"D","Weekly":"W","Monthly":"ME","Quarterly":"QE"}
-freq_alias = freq_map[profit_freq]
-
-# Parse only the chart's time axis so the shared dataset keeps the original CSV values.
-profit_time = pd.to_datetime(df["% Time"], format="%d/%m/%Y", errors="coerce")
-profit_columns = ["Profit"] if profit_breakdown == "None" else ["Profit", profit_breakdown]
-profit_data = df[profit_columns].set_index(profit_time)
-valid_times = profit_data.index.notna()
-if not valid_times.all():
-    profit_data = profit_data.loc[valid_times]
-    if not profit_data.empty:
-        omitted = len(profit_time) - len(profit_data)
-        st.warning(f"Profit over Time excludes missing or invalid % Time dates "
-                   f"({omitted:,} of {len(profit_time):,} rows). Expected DD/MM/YYYY.")
-
-if profit_data.empty:
-    st.info("Profit over Time needs at least one valid % Time date in DD/MM/YYYY format.")
-elif profit_breakdown == "None":
-    profit_ts = profit_data["Profit"].resample(freq_alias).sum().reset_index()
-    if show_cumulative:
-        profit_ts["CumulativeProfit"] = profit_ts["Profit"].cumsum()
-        y_col, y_label = "CumulativeProfit", "Cumulative Profit ($)"
-    else:
-        y_col, y_label = "Profit", "Profit ($)"
-    fig_profit = go.Figure()
-    fig_profit.add_trace(go.Bar(x=profit_ts["% Time"].tolist(), y=profit_ts["Profit"].tolist(),
-                                name="Period Profit", marker_color="#6366f1", opacity=0.65))
-    fig_profit.add_trace(go.Scatter(x=profit_ts["% Time"].tolist(), y=profit_ts[y_col].tolist(),
-                                    name=y_label, mode="lines+markers",
-                                    line=dict(color="#0ea5e9", width=2.5), marker=dict(size=5)))
-    fig_profit.update_layout(
-        title=f"{'Cumulative' if show_cumulative else 'Aggregated'} Profit — {profit_freq}",
-        xaxis_title="% Time", yaxis_title="Profit ($)", template="plotly_white",
-        plot_bgcolor="#ffffff", paper_bgcolor="#f5f7fa",
-        legend=dict(orientation="h", y=1.08), hovermode="x unified", barmode="overlay",
-    )
+if "Date" not in df.columns:
+    st.info("Load the sales Date column to see calendar profit totals.")
 else:
-    profit_ts = (
-        profit_data.groupby([pd.Grouper(freq=freq_alias), profit_breakdown])["Profit"]
-        .sum().reset_index()
-    )
-    if show_cumulative:
-        profit_ts = profit_ts.sort_values("% Time")
-        profit_ts["Profit"] = profit_ts.groupby(profit_breakdown)["Profit"].cumsum()
-    _lp2 = px.colors.qualitative.Bold
-    _pgroups = sorted(profit_ts[profit_breakdown].unique().tolist())
-    fig_profit = go.Figure()
-    for i, grp in enumerate(_pgroups):
-        _g = profit_ts[profit_ts[profit_breakdown] == grp].sort_values("% Time")
-        fig_profit.add_trace(go.Scatter(
-            x=_g["% Time"].tolist(), y=_g["Profit"].tolist(),
-            mode="lines+markers", name=str(grp),
-            line=dict(color=_lp2[i % len(_lp2)], width=2), marker=dict(size=4),
-        ))
-    fig_profit.update_layout(
-        title=f"{'Cumulative' if show_cumulative else 'Aggregated'} Profit by {profit_breakdown} — {profit_freq}",
-        template="plotly_white", plot_bgcolor="#ffffff", paper_bgcolor="#f5f7fa",
-        hovermode="x unified", legend=dict(orientation="h", y=1.08),
-    )
+    tutorial_box("""
+    <b>📘 Tutorial: Time-axis aggregation</b><br>
+    Sales dates are grouped into regular intervals.
+    <code>.cumsum()</code> gives a running total. <code>go.Figure + add_trace()</code>
+    overlays bars and a line on the same axes.
+    """)
 
-if not profit_data.empty:
-    st.plotly_chart(fig_profit, width="stretch")
+    p1, p2, p3 = st.columns(3)
+    with p1:
+        profit_freq = st.radio("Granularity", ["Daily","Weekly","Monthly","Quarterly"], index=2, horizontal=True, key="profit_freq")
+    with p2:
+        profit_breakdown = st.selectbox("Color breakdown", ["None","Category","Region","Segment","Channel"], key="profit_breakdown")
+    with p3:
+        show_cumulative = st.checkbox("Cumulative", value=False, key="profit_cumul")
+
+    freq_map   = {"Daily":"D","Weekly":"W","Monthly":"ME","Quarterly":"QE"}
+    freq_alias = freq_map[profit_freq]
+
+    # Parse only the chart's time axis so the shared dataset keeps the original CSV values.
+    profit_time = pd.to_datetime(df["Date"], dayfirst=True, errors="coerce")
+    profit_columns = ["Profit"] if profit_breakdown == "None" else ["Profit", profit_breakdown]
+    profit_data = df[profit_columns].set_index(profit_time)
+    valid_times = profit_data.index.notna()
+    if not valid_times.all():
+        profit_data = profit_data.loc[valid_times]
+        if not profit_data.empty:
+            omitted = len(profit_time) - len(profit_data)
+            st.warning(f"Profit over Time excludes missing or invalid sales Date values "
+                       f"({omitted:,} of {len(profit_time):,} rows).")
+
+    if profit_data.empty:
+        st.info("Profit over Time needs at least one valid sales Date.")
+    elif profit_breakdown == "None":
+        profit_ts = profit_data["Profit"].resample(freq_alias).sum().reset_index()
+        if show_cumulative:
+            profit_ts["CumulativeProfit"] = profit_ts["Profit"].cumsum()
+            y_col, y_label = "CumulativeProfit", "Cumulative Profit ($)"
+        else:
+            y_col, y_label = "Profit", "Profit ($)"
+        fig_profit = go.Figure()
+        fig_profit.add_trace(go.Bar(x=profit_ts["Date"].tolist(), y=profit_ts["Profit"].tolist(),
+                                    name="Period Profit", marker_color="#6366f1", opacity=0.65))
+        fig_profit.add_trace(go.Scatter(x=profit_ts["Date"].tolist(), y=profit_ts[y_col].tolist(),
+                                        name=y_label, mode="lines+markers",
+                                        line=dict(color="#0ea5e9", width=2.5), marker=dict(size=5)))
+        fig_profit.update_layout(
+            title=f"{'Cumulative' if show_cumulative else 'Aggregated'} Profit — {profit_freq}",
+            xaxis_title="Date", yaxis_title="Profit ($)", template="plotly_white",
+            plot_bgcolor="#ffffff", paper_bgcolor="#f5f7fa",
+            legend=dict(orientation="h", y=1.08), hovermode="x unified", barmode="overlay",
+        )
+    else:
+        profit_ts = (
+            profit_data.groupby([pd.Grouper(freq=freq_alias), profit_breakdown])["Profit"]
+            .sum().reset_index()
+        )
+        if show_cumulative:
+            profit_ts = profit_ts.sort_values("Date")
+            profit_ts["Profit"] = profit_ts.groupby(profit_breakdown)["Profit"].cumsum()
+        _lp2 = px.colors.qualitative.Bold
+        _pgroups = sorted(profit_ts[profit_breakdown].unique().tolist())
+        fig_profit = go.Figure()
+        for i, grp in enumerate(_pgroups):
+            _g = profit_ts[profit_ts[profit_breakdown] == grp].sort_values("Date")
+            fig_profit.add_trace(go.Scatter(
+                x=_g["Date"].tolist(), y=_g["Profit"].tolist(),
+                mode="lines+markers", name=str(grp),
+                line=dict(color=_lp2[i % len(_lp2)], width=2), marker=dict(size=4),
+            ))
+        fig_profit.update_layout(
+            title=f"{'Cumulative' if show_cumulative else 'Aggregated'} Profit by {profit_breakdown} — {profit_freq}",
+            template="plotly_white", plot_bgcolor="#ffffff", paper_bgcolor="#f5f7fa",
+            hovermode="x unified", legend=dict(orientation="h", y=1.08),
+        )
+
+    if not profit_data.empty:
+        st.plotly_chart(fig_profit, width="stretch")
 
 
 # ══════════════════════════════════════════════
