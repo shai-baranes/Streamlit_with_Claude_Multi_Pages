@@ -133,6 +133,11 @@ WebGL-capable browser. The file includes the flight coordinates for up to
 ## Shared Seconds stacked-value presets
 
 Open **Presets** above the column controls on the Seconds stacked-values page.
+Drag signal headers to reorder the selected columns in any view mode. In
+**Stacked by Left**, confirm a change to the first signal before rebuilding
+the event rows. The first two columns, **Seconds elapsed** and **Dt [ms]**,
+stay pinned. Presets and downloads use the committed column order.
+
 Set your display columns, exclusion rule, and view mode, enter a name in **Active preset**, and click
 **Save new**. Names appear alphabetically in **Saved presets** and must be unique
 regardless of case. Select a name and click **Apply preset** to restore its
@@ -141,6 +146,11 @@ anchor. The page reports unavailable columns or adjusted exclusions and keeps
 the current settings if none of the saved columns are loaded. Presets preserve
 the current filters. Older presets keep the current view mode until you update
 them. The exclusion rule takes effect in **Stacked by All**.
+
+In **Stacked by All**, the live table and downloaded HTML highlight each
+included signal cell that triggered its row. The first chronological reading
+is the baseline. Highlights use the preceding filtered reading even when it
+appears on another page or was omitted from the event table.
 
 **Update selected** updates the last preset you applied. Change the settings
 and leave **Active preset** blank to keep the original name. Enter a

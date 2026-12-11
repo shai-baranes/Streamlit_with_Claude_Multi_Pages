@@ -83,6 +83,12 @@ body:has([data-renderer="renderStacked"]) > h1 {
 .stacked-scroll tbody tr {cursor: pointer}
 .stacked-scroll tbody tr:hover td {background: #f6f9fd}
 .stacked-scroll tbody tr[aria-selected="true"] td {background: #e5efff}
+.stacked-scroll tbody tr td.stacked-change,
+.stacked-scroll tbody tr[aria-selected="true"] td.stacked-change {
+  background: #fef3c7;
+  color: #613b09;
+  font-weight: 700;
+}
 .stacked-scroll tbody tr:focus-visible {outline-offset: -2px}
 .stacked-scroll tbody tr:focus-visible td {box-shadow: inset 0 0 0 2px #93c5fd}
 .stacked-scroll :is(td, th):nth-child(-n+2) {position: sticky; background: #f6f9fd}

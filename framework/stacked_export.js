@@ -86,25 +86,24 @@ function renderStacked({parentElement: root, data}) {
     return Math.floor((later - earlier) * 1000 + errorMs + 0.5);
   }
 
+  function signalChanged(row, index, col) {
+    const previous = index ? ordered[index - 1][col] : null;
+    if (row[col] == null || previous == null) return !nullable.has(col);
+    return row[col] !== previous;
+  }
+
   function rebuildEvents() {
     events = [];
     const compared = (view.mode === "Stacked by Left" ? view.selected.slice(0, 1)
       : view.selected.filter(name => !view.exclusions.includes(name))).map(name => offsets.get(name));
     let previousTime = NaN;
-    if (view.selected.length) ordered.forEach((row, i) => {
-      if (view.mode !== "Full") {
-        const changed = compared.some(col => {
-          const previous = i ? ordered[i - 1][col] : null;
-          if (row[col] == null || previous == null) return !nullable.has(col);
-          return row[col] !== previous;
-        });
-        if (!changed) return;
-      }
+    if (view.selected.length) ordered.forEach((row, index) => {
+      if (view.mode !== "Full" && !compared.some(col => signalChanged(row, index, col))) return;
       const seconds = row[time];
       const elapsedMs = roundedMilliseconds(seconds, origin);
       const elapsed = elapsedMs === 0 ? "0" : (elapsedMs / 1000).toFixed(3);
       const delta = events.length ? roundedMilliseconds(seconds, previousTime) : "-";
-      events.push({row, elapsed, delta});
+      events.push({row, index, elapsed, delta});
       previousTime = seconds;
     });
     const index = events.findIndex(event => event.row[0] === source);
@@ -207,8 +206,10 @@ function renderStacked({parentElement: root, data}) {
     }
 
     const strip = node(tableArea, "div", null, "stacked-table-strip");
+    const highlightChanges = view.mode === "Stacked by All";
     const count = node(strip, "span", events.length.toLocaleString() + " events · " +
-      rows.length.toLocaleString() + " filtered rows · " + view.mode);
+      rows.length.toLocaleString() + " filtered rows · " + view.mode +
+      (highlightChanges ? " · Highlighted cells triggered the row" : ""));
     count.setAttribute("role", "status");
     const pages = Math.ceil(events.length / pageSize);
     if (pages > 1) {
@@ -257,6 +258,7 @@ function renderStacked({parentElement: root, data}) {
       }
     }
 
+    const excluded = new Set(view.exclusions);
     let current = null;
     for (const event of events.slice(page * pageSize, (page + 1) * pageSize)) {
       const tr = node(body, "tr");
@@ -294,7 +296,12 @@ function renderStacked({parentElement: root, data}) {
       };
       node(tr, "td", event.elapsed);
       node(tr, "td", event.delta);
-      view.selected.forEach(name => node(tr, "td", event.row[offsets.get(name)]));
+      view.selected.forEach(name => {
+        const col = offsets.get(name);
+        const changed = highlightChanges && event.index > 0 &&
+          !excluded.has(name) && signalChanged(event.row, event.index, col);
+        node(tr, "td", event.row[col], changed ? "stacked-change" : undefined);
+      });
     }
     focusRow = selectedRow ?? body.firstElementChild;
     focusRow.tabIndex = 0;

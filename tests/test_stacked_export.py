@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import pandas as pd
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from framework import data, grid, stacked_export
@@ -57,6 +58,47 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch):
     assert "alpha" not in documents[-1]
 
 
+def test_stacked_by_all_highlights_only_event_signals_on_each_page(monkeypatch):
+    grids = []
+
+    def capture_grid(frame, **kwargs):
+        grids.append((frame.copy(), kwargs["gridOptions"]))
+        return {"data": frame}
+
+    monkeypatch.setattr(grid, "original_aggrid", capture_grid)
+    monkeypatch.setattr(grid, "MAX_PREVIEW", 2)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["df_full"] = pd.DataFrame({
+        "% Time": [0, .01, .02, .03, .03, .04],
+        "A": [0, 0, 1, 1, 2, 2],
+        "B": [0, 0, 0, 0, 1, 1],
+        "Excluded": [0, 1, 1, 1, 2, 2],
+        "Nullable": pd.array([1, None, None, 1, 1, 1], dtype="Float64"),
+        "Float": [1.0, 1.0, 1.0, 1.0, 1.0, float("nan")],
+    })
+    app.run()
+    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(
+        ["A", "B", "Nullable", "Float", "Excluded"]
+    ).run()
+    next(w for w in app.selectbox if w.label == "View mode").set_value("Stacked by All").run()
+    next(w for w in app.multiselect if w.label == "Exclusion rule").set_value(["Excluded"]).run()
+    frame, options = grids[-1]
+    assert frame["_source_row"].tolist() == ["0", "2"]
+    assert options["context"]["stackedChanges"] == {"0": "00", "2": "01"}
+    assert {col["field"] for col in options["columnDefs"] if "cellClassRules" in col} == {
+        "A", "B", "Float", "Nullable"
+    }
+    next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
+    frame, options = grids[-1]
+    assert frame["_source_row"].tolist() == ["4", "5"]
+    assert frame["Dt [ms]"].tolist() == ["10", "10"]
+    assert options["context"]["stackedChanges"] == {"4": "03", "5": "08"}
+
+    next(w for w in app.selectbox if w.label == "View mode").set_value("Full").run()
+    assert "context" not in grids[-1][1]
+    assert not app.exception
+
+
 def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatch):
     source = tmp_path / "report.csv"
     source.write_text(
@@ -108,4 +150,57 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
     next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
     assert grids[-1][0]["Dt [ms]"].tolist() == ["0", "20"]
     assert reads == [source]
+    assert not app.exception
+
+def test_column_moves_commit_only_a_complete_order_and_confirm_the_left_anchor(monkeypatch):
+    move = {"order": ["B", "A"], "finished": False}
+
+    def capture_grid(frame, **kwargs):
+        def dispatch_move():
+            kwargs["callback"]({
+                "event_data": {
+                    "streamlitRerunEventTriggerName": "columnMoved",
+                    "finished": move["finished"],
+                },
+                "columns_state": [{"colId": name} for name in move["order"]],
+            })
+
+        st.button("Simulate column drag", on_click=dispatch_move)
+        return {"data": frame, "selected_rows": None}
+
+    monkeypatch.setattr(grid, "original_aggrid", capture_grid)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["df_full"] = pd.DataFrame({
+        "% Time": [0, 1, 2], "A": [1, 1, 1], "B": [1, 2, 3],
+    })
+    app.run()
+
+    def chooser():
+        return next(w for w in app.multiselect if w.label == "Select columns to display")
+
+    def button(label):
+        return next(w for w in app.button if w.label == label)
+
+    chooser().set_value(["A", "B"]).run()
+    button("Simulate column drag").click().run()
+    assert chooser().value == ["A", "B"]
+    assert not app.warning
+
+    move.update(order=["A", "unexpected"], finished=True)
+    button("Simulate column drag").click().run()
+    assert chooser().value == ["A", "B"]
+    assert not app.warning
+
+    move["order"] = ["B", "A"]
+    button("Simulate column drag").click().run()
+    assert any("Change the anchor from A to B" in item.value for item in app.warning)
+    assert chooser().value == ["A", "B"]
+    button("Keep current order").click().run()
+    assert chooser().value == ["A", "B"]
+    assert not app.warning
+
+    button("Simulate column drag").click().run()
+    button("Change anchor").click().run()
+    assert chooser().value == ["B", "A"]
+    assert any("Visible rows: 3 / 3" in item.value for item in app.caption)
     assert not app.exception

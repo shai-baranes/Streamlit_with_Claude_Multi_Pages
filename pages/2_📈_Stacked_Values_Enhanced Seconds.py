@@ -9,9 +9,9 @@ from framework.data import inspect_report_time_origin, numeric_elapsed_seconds
 from framework.stacked_presets import MAX_NAME_LENGTH, VIEW_MODES, PresetError, PresetStore
 
 from utils import REPORT_TIME_COLUMN, inject_css, require_data, sidebar_filters, render_csv_metadata
-from st_aggrid import AgGrid, GridOptionsBuilder, DataReturnMode, JsCode
+from st_aggrid import GridOptionsBuilder, DataReturnMode, JsCode
 # Bound grid transport while retaining the selected source-row preview.
-from framework.grid import AgGrid
+from framework.grid import AgGrid, grid_page_key
 
 
 st.set_page_config(page_title="Stacked Values", page_icon="📈", layout="wide")
@@ -62,7 +62,15 @@ def init_state() -> None:
             st.session_state[key] = value
 
 
-def mark_grid_for_remount_and_restore() -> None:
+def event_grid_key() -> str:
+    return f"event_table_aggrid_{st.session_state['aggrid_mount_id']}"
+
+
+def mark_grid_for_remount_and_restore(*, keep_page=False) -> None:
+    st.session_state.pop("pending_column_order", None)
+    st.session_state["preferred_grid_page"] = (
+        st.session_state.get(grid_page_key(event_grid_key())) if keep_page else None
+    )
     st.session_state["aggrid_mount_id"] += 1
     st.session_state["pending_restore_scroll"] = (
         st.session_state.get("selected_source_row") is not None
@@ -116,6 +124,41 @@ def clear_preset_name() -> None:
     st.set_widget_value("preset_name", "")
 
 
+def commit_column_order(order) -> None:
+    st.session_state["selected_columns_ordered"] = order
+    st.set_widget_value("selected_columns_widget", order)
+    clear_preset_name()
+
+
+def on_grid_update(response) -> None:
+    event = response.get("event_data") or {}
+    if event.get("streamlitRerunEventTriggerName") != "columnMoved" or not event.get("finished"):
+        return
+    if st.session_state.get("pending_column_order") is not None:
+        return
+    current = st.session_state["selected_columns_ordered"]
+    columns_state = response.get("columns_state") or []
+    order = [column["colId"] for column in columns_state
+             if not column.get("hide") and not column.get("pinned")]
+    if order == current or len(order) != len(current) or set(order) != set(current):
+        return
+    # Keep the committed anchor and its event rows until the user confirms.
+    if st.session_state["view_mode"] == "Stacked by Left" and order[0] != current[0]:
+        st.session_state["pending_column_order"] = order
+    else:
+        commit_column_order(order)
+
+
+def resolve_anchor_change(confirm: bool) -> None:
+    order = st.session_state.pop("pending_column_order", None)
+    if order is None:
+        return
+    if confirm:
+        commit_column_order(order)
+    # A new component accepts a retry even when it returns the same drop payload.
+    mark_grid_for_remount_and_restore(keep_page=not confirm)
+
+
 def rounded_milliseconds(later, earlier):
     # Allow for binary subtraction error at exact half-millisecond boundaries.
     error_ms = (abs(later) + abs(earlier)) * np.finfo(float).eps * 1000
@@ -127,24 +170,37 @@ def build_view_cached(
     df: pd.DataFrame,
     selected_columns: tuple[str, ...],
     view_mode: str,
-    exclusion_cols: tuple[str, ...],
+    compare_cols: tuple[str, ...],
     seconds: pd.Series,
     origin: float,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, np.ndarray | None]:
     # Sort just the time series and project only the displayed signal columns.
     seconds = seconds.dropna().sort_values(kind="stable")
     df = df.loc[seconds.index, list(selected_columns)]
     anchor_col = selected_columns[0]
 
+    change_bits = None
     if view_mode == "Full":
         out = df
     elif view_mode == "Stacked by Left":
         mask = df[anchor_col].ne(df[anchor_col].shift())
         out = df.loc[mask]
     elif view_mode == "Stacked by All":
-        compare_cols = [c for c in selected_columns if c not in exclusion_cols] or [anchor_col]
-        compared = df[compare_cols]
-        out = df.loc[compared.ne(compared.shift()).any(axis=1)]
+        compared = df.loc[:, list(compare_cols)]
+        changed = compared.ne(compared.shift())
+        del compared
+        mask = changed.any(axis=1)
+        # Reuse the event comparison and keep one bit per participating signal.
+        # The first chronological reading is a baseline, even if the mask includes it.
+        if all(dtype == np.dtype(bool) for dtype in changed.dtypes):
+            flags = changed.to_numpy()
+        else:
+            flags = changed.to_numpy(dtype=bool, na_value=False)
+        bits = np.packbits(flags, axis=1, bitorder="little")
+        del changed, flags
+        bits[:1] = 0
+        change_bits = bits[mask.to_numpy(dtype=bool)]
+        out = df.loc[mask]
     else:
         raise ValueError(f"Unsupported view mode: {view_mode}")
 
@@ -157,7 +213,7 @@ def build_view_cached(
     # A single text dtype keeps the dash and millisecond values Arrow-compatible.
     out.insert(1, DELTA_COLUMN, delta_ms.astype("Int64").astype("string").fillna("-"))
     out.insert(0, "_source_row", out.index.astype(str))
-    return out.reset_index(drop=True)
+    return out.reset_index(drop=True), change_bits
 
 
 @st.cache_data(show_spinner=False)
@@ -236,6 +292,7 @@ def build_restore_and_scroll_js(selected_source_row: str | None) -> JsCode | Non
 def configure_grid(
     view_df: pd.DataFrame,
     restore_scroll_js: JsCode | None,
+    highlight_columns: tuple[str, ...],
 ) -> dict:
     gb = GridOptionsBuilder.from_dataframe(view_df)
 
@@ -246,17 +303,27 @@ def configure_grid(
         sortable=False,
         filterable=False,
         editable=False,
+        lockPinned=True,
     )
 
-    gb.configure_column("_source_row", hide=True)
+    gb.configure_column("_source_row", hide=True, lockVisible=True, suppressMovable=True)
     gb.configure_column(
-        ELAPSED_COLUMN, width=155, minWidth=130, maxWidth=190, pinned="left",
+        ELAPSED_COLUMN, width=155, minWidth=130, maxWidth=190, pinned="left", suppressMovable=True,
         valueFormatter=JsCode("function(params) { const value = Number(params.value); return value === 0 ? '0' : value.toFixed(3); }"),
     )
     # The timing columns both stay pinned as the user scrolls through signals.
-    gb.configure_column(DELTA_COLUMN, width=105, minWidth=95, maxWidth=130, pinned="left")
+    gb.configure_column(DELTA_COLUMN, width=105, minWidth=95, maxWidth=130, pinned="left", suppressMovable=True)
     for col in view_df.columns[3:]:
         gb.configure_column(col, width=85, minWidth=60, maxWidth=120)
+    for index, col in enumerate(highlight_columns):
+        offset = (index // 8) * 2
+        bit = 1 << (index % 8)
+        gb.configure_column(col, cellClassRules={"stacked-change": JsCode(f"""
+            function(params) {{
+                const bits = params.context?.stackedChanges?.[params.data?._source_row];
+                return Boolean(bits && (parseInt(bits.slice({offset}, {offset + 2}), 16) & {bit}));
+            }}
+        """)})
 
     gb.configure_selection(
         selection_mode="single",
@@ -267,6 +334,9 @@ def configure_grid(
         "suppressRowClickSelection": False,
         "rowDeselection": True,
         "ensureDomOrder": True,
+        "maintainColumnOrder": True,
+        "suppressDragLeaveHidesColumns": True,
+        "suppressMovableColumns": st.session_state.get("pending_column_order") is not None,
         "getRowId": JsCode("function(params) { return params.data._source_row; }"),
     }
 
@@ -511,6 +581,20 @@ def render_stacked_table() -> None:
         st.info("No column selected. Table is intentionally empty.")
         return
 
+    pending_order = st.session_state.get("pending_column_order")
+    if pending_order is not None:
+        with st.container(border=True):
+            st.warning(
+                f"Change the anchor from {selected_columns[0]} to {pending_order[0]}? "
+                f"The table will show rows where {pending_order[0]} changes. "
+                "The displayed rows and Dt [ms] values may change."
+            )
+            with st.container(horizontal=True):
+                st.button("Change anchor", type="primary", on_click=resolve_anchor_change, args=(True,))
+                st.button("Keep current order", on_click=resolve_anchor_change, args=(False,))
+    elif len(selected_columns) > 1:
+        st.caption("Drag signal headers to reorder.")
+
     seconds = filtered_times()
     invalid_count = int(seconds.isna().sum())
     if invalid_count:
@@ -526,11 +610,12 @@ def render_stacked_table() -> None:
         if c in selected_columns
     )
 
-    view_df = build_view_cached(
+    compare_cols = tuple(col for col in selected_columns if col not in exclusion_cols) or (anchor_col,)
+    view_df, change_bits = build_view_cached(
         df=df_filtered,
         selected_columns=tuple(selected_columns),
         view_mode=view_mode,
-        exclusion_cols=exclusion_cols,
+        compare_cols=compare_cols if view_mode == "Stacked by All" else (),
         seconds=seconds,
         origin=get_time_origin(),
     )
@@ -550,6 +635,8 @@ def render_stacked_table() -> None:
     ]
     if view_mode == "Stacked by All" and exclusion_cols:
         caption_parts.append(f"Excluded from change detection: {', '.join(exclusion_cols)}")
+    if change_bits is not None:
+        caption_parts.append("Highlighted cells triggered the row")
 
     st.caption(" | ".join(caption_parts))
 
@@ -562,21 +649,41 @@ def render_stacked_table() -> None:
     grid_options = configure_grid(
         view_df=view_df,
         restore_scroll_js=restore_scroll_js,
+        highlight_columns=compare_cols if change_bits is not None else (),
     )
 
-    aggrid_key = f"event_table_aggrid_{st.session_state['aggrid_mount_id']}"
+    def page_context(page_df, start):
+        # Send only the visible page's flags, keyed by the same ID as the grid rows.
+        page_bits = change_bits[start:start + len(page_df)]
+        return {"stackedChanges": {
+            row: bits.tobytes().hex() for row, bits in zip(page_df["_source_row"], page_bits, strict=True)
+        }}
 
     grid_response = AgGrid(
         view_df,
+        page_context=page_context if change_bits is not None else None,
         selected_source_row=st.session_state.get("selected_source_row"),
+        preferred_page=st.session_state.pop("preferred_grid_page", None),
         gridOptions=grid_options,
         data_return_mode=DataReturnMode.FILTERED_AND_SORTED,
-        update_on=["selectionChanged"],
+        update_on=["selectionChanged", "columnMoved"],
+        should_grid_return=JsCode("""
+            function({streamlitRerunEventTriggerName, eventData}) {
+                return streamlitRerunEventTriggerName !== "columnMoved" ||
+                    (eventData.finished && eventData.source === "uiColumnMoved");
+            }
+        """),
+        callback=on_grid_update,
+        # Restore the committed header order while asking, without resetting the grid page.
+        columns_state=[{"colId": name} for name in view_df.columns] if pending_order is not None else None,
         fit_columns_on_grid_load=False,
         allow_unsafe_jscode=True,
+        custom_css={".ag-cell.stacked-change": {
+            "background-color": "#fef3c7", "color": "#613b09", "font-weight": "700",
+        }} if change_bits is not None else None,
         theme="streamlit",
         height=450,
-        key=aggrid_key,
+        key=event_grid_key(),
         reload_data=False,
     )
 
