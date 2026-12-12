@@ -1,0 +1,549 @@
+"""Bounded, source-order verification of a retained CSV."""
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, localcontext
+import re
+from typing import ClassVar
+
+import pandas as pd
+import psutil
+
+from framework.admin_runtime import check_cancelled
+from framework.config import MAX_FRAME_MB, MAX_PROCESS_MB
+from framework.data import Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source
+
+PASS = "Pass"
+FAIL = "Fail"
+BLOCKED = "Cannot evaluate"
+EVIDENCE_LIMIT = 20
+MAX_RULES = 50
+DECIMAL_PATTERN = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+# Enough for the difference or product of any two supported decimal readings.
+DECIMAL_PRECISION = 5200
+
+
+def decimal_value(raw) -> Decimal | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not DECIMAL_PATTERN.fullmatch(text):
+        return None
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None
+    # Bound arithmetic on malformed exponents while preserving CSV measurement precision.
+    if value.is_finite():
+        parts = value.as_tuple()
+        if len(parts.digits) <= 256 and abs(parts.exponent) <= 1000:
+            return value
+    return None
+
+
+def display(value) -> str:
+    if value is None or value == "":
+        return "Blank"
+    text = str(value)
+    return text if len(text) <= 160 else text[:157] + "..."
+
+
+def milliseconds(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    value = value.normalize()
+    return format(value, "f") if -8 <= value.adjusted() <= 12 else str(value)
+
+
+@dataclass(frozen=True)
+class Parameter:
+    key: str
+    label: str
+    kind: str
+    default: str | tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class Criterion:
+    name: str
+    kind: str
+    options: dict
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class Suite:
+    id: str
+    revision: int
+    name: str
+    criteria: tuple[Criterion, ...]
+
+
+@dataclass(frozen=True)
+class Result:
+    name: str
+    expected: str
+    status: str
+    observed: str
+    violations: int
+    evidence: tuple[dict, ...]
+
+
+@dataclass(frozen=True)
+class Verification:
+    filename: str
+    suite: Suite
+    timestamp: datetime
+    rows: int | None
+    results: tuple[Result, ...]
+    draft: bool = False
+
+    @property
+    def status(self) -> str:
+        statuses = {result.status for result in self.results}
+        if FAIL in statuses:
+            return FAIL
+        if statuses == {PASS}:
+            return PASS
+        return BLOCKED
+
+
+class Chunk:
+    def __init__(self, frame: pd.DataFrame, offset: int):
+        self.frame = frame
+        self.offset = offset
+        self.numbers = {}
+
+    def numeric(self, column: str) -> pd.Series:
+        if column not in self.numbers:
+            self.numbers[column] = self.frame[column].map(decimal_value)
+        return self.numbers[column]
+
+
+class Evaluator:
+    label: ClassVar[str]
+    parameters: ClassVar[tuple[Parameter, ...]]
+
+    def __init__(self, criterion: Criterion):
+        self.criterion = criterion
+        self.settings = criterion.options
+        self.violations = 0
+        self.evidence = []
+
+    @property
+    def columns(self):
+        for parameter in self.parameters:
+            value = self.settings[parameter.key]
+            if parameter.kind == "column":
+                yield value
+            elif parameter.kind == "columns":
+                yield from value
+
+    @property
+    def expected(self) -> str:
+        raise NotImplementedError
+
+    def consume(self, chunk: Chunk) -> None:
+        raise NotImplementedError
+
+    def issue(self, reason: str, **measurements) -> None:
+        self.violations += 1
+        if len(self.evidence) < EVIDENCE_LIMIT:
+            self.evidence.append({"Issue": reason, **measurements})
+
+    def result(self, observed: str, *, blocked=False) -> Result:
+        status = BLOCKED if blocked else (FAIL if self.violations else PASS)
+        return Result(self.criterion.name, self.expected, status, observed,
+                      self.violations, tuple(self.evidence))
+
+    def finish(self, rows: int) -> Result:
+        raise NotImplementedError
+
+
+TIME = Parameter("time", "Time column (seconds)", "column", "% Time")
+
+
+class SamplingInterval(Evaluator):
+    label = "Sampling interval"
+    parameters = (TIME, Parameter("target", "Target interval (ms)", "decimal", "10"),
+                  Parameter("tolerance", "Tolerance (%)", "decimal", "10"))
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        target = Decimal(self.settings["target"])
+        tolerance = Decimal(self.settings["tolerance"])
+        if target <= 0 or not 0 <= tolerance <= 100:
+            raise ValueError("Enter a positive target and a tolerance from 0 to 100%.")
+        margin = target * tolerance / 100
+        self.lower, self.upper = target - margin, target + margin
+        self.previous = None
+        self.minimum = self.maximum = None
+
+    @property
+    def expected(self):
+        return (f"Each {self.settings['time']} interval is positive and "
+                f"{milliseconds(self.lower)}–{milliseconds(self.upper)} ms.")
+
+    def consume(self, chunk):
+        column = self.settings["time"]
+        for row, (raw, value) in enumerate(zip(chunk.frame[column], chunk.numeric(column)),
+                                           chunk.offset + 1):
+            if self.previous is not None:
+                earlier_raw, earlier = self.previous
+                delta = (value - earlier) * 1000 if value is not None and earlier is not None else None
+                if delta is not None:
+                    self.minimum = delta if self.minimum is None else min(self.minimum, delta)
+                    self.maximum = delta if self.maximum is None else max(self.maximum, delta)
+                    if 0 < delta and self.lower <= delta <= self.upper:
+                        self.previous = raw, value
+                        continue
+                reason = ("Missing or invalid timestamp" if delta is None else
+                          "Duplicate timestamp" if delta == 0 else
+                          "Backward timestamp" if delta < 0 else
+                          "Interval outside limits")
+                self.issue(reason, **{"Earlier row": row - 1, "Data row": row,
+                                      "Earlier time (s)": display(earlier_raw), "Time (s)": display(raw),
+                                      "Delta (ms)": milliseconds(delta) if delta is not None else ""})
+            self.previous = raw, value
+
+    def finish(self, rows):
+        if rows < 2:
+            self.issue("At least two data rows are required.")
+        observed = f"{max(0, rows - 1):,} intervals checked"
+        if self.minimum is not None:
+            observed += f" · min {milliseconds(self.minimum)} ms · max {milliseconds(self.maximum)} ms"
+        return self.result(observed)
+
+
+class OrderedTransitions(Evaluator):
+    label = "Ordered transitions"
+    parameters = (
+        TIME, Parameter("channels", "Channels in startup order", "columns",
+                        ("Power_1", "Power_2", "Power_3", "Power_4")),
+        Parameter("before", "Starting state", "text", "OFF"),
+        Parameter("after", "Transition to state", "text", "ON"),
+        Parameter("target", "Target delay (ms)", "decimal", "200"),
+        Parameter("tolerance", "Tolerance (ms)", "decimal", "0"),
+    )
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        self.channels = self.settings["channels"]
+        self.before, self.after = (self.settings[key].casefold() for key in ("before", "after"))
+        self.target, self.tolerance = (Decimal(self.settings[key]) for key in ("target", "tolerance"))
+        if (len(self.channels) < 2 or self.settings["time"] in self.channels
+                or self.before == self.after or self.target <= 0 or self.tolerance < 0):
+            raise ValueError("Choose two or more distinct channels, two distinct states, a positive delay, and a nonnegative tolerance.")
+        self.previous_states = {}
+        self.previous_time = None
+        self.pending = []
+        self.cycle_valid = True
+        self.completed = self.passed = 0
+        self.last_completed = ()
+
+    @property
+    def expected(self):
+        order = " → ".join(self.channels)
+        delay = milliseconds(self.target)
+        if self.tolerance:
+            delay += f" ± {milliseconds(self.tolerance)}"
+        return (f"{order} · {self.settings['before']} → {self.settings['after']} "
+                f"edges {delay} ms apart · at least one complete startup.")
+
+    def consume(self, chunk):
+        column = self.settings["time"]
+        times = chunk.numeric(column)
+        events, invalid = {}, {}
+        for channel in self.channels:
+            states = chunk.frame[channel].str.strip().str.casefold()
+            previous = states.shift(fill_value=self.previous_states.get(channel, ""))
+            self.previous_states[channel] = states.iat[-1]
+            for index in states.index[~states.isin((self.before, self.after))]:
+                invalid.setdefault(index, []).append(f"{channel}={display(chunk.frame.at[index, channel])}")
+            for index in states.index[states.eq(self.after) & previous.eq(self.before)]:
+                events.setdefault(index, []).append(channel)
+
+        for position, (index, value) in enumerate(times.items()):
+            row = chunk.offset + position + 1
+            if value is None or (self.previous_time is not None and value < self.previous_time):
+                self.issue("Missing, invalid, or backward timestamp",
+                           **{"Data row": row, "Observed": display(chunk.frame.at[index, column])})
+            self.previous_time = value
+            if index in invalid:
+                self.issue("Unexpected channel state",
+                           **{"Data row": row, "Observed": ", ".join(invalid[index])})
+            if index in events:
+                self.edge(row, value, events[index])
+
+    def edge(self, row, time, channels):
+        expected = self.channels[len(self.pending)]
+        self.cycle_valid &= time is not None
+        if channels != [expected]:
+            self.issue("Simultaneous transitions" if len(channels) > 1 else "Out-of-order or repeated transition",
+                       **{"Data row": row, "Expected": expected, "Observed": ", ".join(channels),
+                          "Earlier row": self.pending[-1][0] if self.pending else ""})
+            self.pending.clear()
+            self.cycle_valid = time is not None
+            if channels != [self.channels[0]]:
+                return
+        if self.pending:
+            previous_row, previous_time = self.pending[-1]
+            delta = (time - previous_time) * 1000 if time is not None and previous_time is not None else None
+            if delta is None or delta <= 0 or abs(delta - self.target) > self.tolerance:
+                self.issue("Transition delay outside limits",
+                           **{"Earlier row": previous_row, "Data row": row, "Expected": expected,
+                              "Observed": channels[0], "Delta (ms)": milliseconds(delta) if delta is not None else ""})
+                self.cycle_valid = False
+        self.pending.append((row, time))
+        if len(self.pending) == len(self.channels):
+            self.completed += 1
+            self.passed += int(self.cycle_valid)
+            self.last_completed = tuple(row for row, _ in self.pending)
+            self.pending.clear()
+            self.cycle_valid = True
+
+    def finish(self, rows):
+        if self.pending:
+            self.issue("Incomplete startup",
+                       **{"Data row": self.pending[-1][0], "Expected": self.channels[len(self.pending)]})
+        if self.completed == 0 and self.violations == 0:
+            self.issue("No complete startup was observed.")
+        observed = f"{self.completed:,} complete · {self.passed:,} with matching delays"
+        if self.last_completed:
+            observed += f" · Last complete startup at data rows {', '.join(map(str, self.last_completed))}"
+        return self.result(observed)
+
+
+class NumericRange(Evaluator):
+    label = "Numeric range"
+    parameters = (Parameter("column", "Numeric column", "column", ""),
+                  Parameter("lower", "Minimum", "decimal", "0"),
+                  Parameter("upper", "Maximum", "decimal", "100"),
+                  Parameter("expected_lower", "Expected minimum", "optional_decimal", None),
+                  Parameter("expected_upper", "Expected maximum", "optional_decimal", None))
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        self.lower, self.upper = (Decimal(self.settings[key]) for key in ("lower", "upper"))
+        if self.lower > self.upper:
+            raise ValueError("The minimum must be less than or equal to the maximum.")
+        self.expected_bounds = None
+        self.expected_matches = 0
+        expected_lower = self.settings.get("expected_lower")
+        expected_upper = self.settings.get("expected_upper")
+        if expected_lower is not None or expected_upper is not None:
+            if expected_lower is None or expected_upper is None:
+                raise ValueError("Enter both expected range bounds.")
+            low, high = Decimal(expected_lower), Decimal(expected_upper)
+            if low > high:
+                raise ValueError("The expected minimum must be less than or equal to the expected maximum.")
+            if low < self.lower or high > self.upper:
+                raise ValueError("The expected range must be within the allowed range.")
+            self.expected_bounds = (low, high)
+
+    @property
+    def expected(self):
+        condition = f"{self.settings['column']} is numeric and between {self.lower} and {self.upper}, inclusive."
+        if self.expected_bounds is not None:
+            low, high = self.expected_bounds
+            condition += f" At least one value must be between {low} and {high}, inclusive."
+        return condition
+
+    def consume(self, chunk):
+        column = self.settings["column"]
+        numeric = chunk.numeric(column)
+        fails = ~numeric.between(self.lower, self.upper)
+        self.violations += int(fails.sum())
+        for index in fails.index[fails][:max(0, EVIDENCE_LIMIT - len(self.evidence))]:
+            self.evidence.append({"Issue": "Missing, invalid, or outside range",
+                                  "Data row": chunk.offset + index + 1,
+                                  "Observed": display(chunk.frame.at[index, column])})
+        if self.expected_bounds is not None:
+            self.expected_matches += int(numeric.between(*self.expected_bounds).sum())
+
+    def finish(self, rows):
+        observed = f"{rows:,} values checked" if rows else "The CSV has no data rows."
+        if self.expected_bounds is not None:
+            low, high = self.expected_bounds
+            noun = "value" if self.expected_matches == 1 else "values"
+            observed += f" · {self.expected_matches:,} {noun} within the expected range [{low}, {high}]"
+            if self.expected_matches == 0:
+                message = f"No values found within the expected range [{low}, {high}]."
+                self.issue(message)
+                observed += f" · {message}"
+        return self.result(observed, blocked=rows == 0 and self.expected_bounds is None)
+
+
+class AllowedValues(Evaluator):
+    label = "Allowed values"
+    parameters = (Parameter("column", "State column", "column", ""),
+                  Parameter("values", "Allowed values, one per line", "lines", ("OFF", "ON")),
+                  Parameter("expected_values", "Expected values", "allowed_subset", ()))
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        self.allowed = {value.casefold() for value in self.settings["values"]}
+        self.expected_values = {value.casefold(): value for value in self.settings.get("expected_values", ())}
+        if self.expected_values.keys() - self.allowed:
+            raise ValueError("Each expected value must also be an allowed value.")
+        self.missing = self.expected_values.copy()
+
+    @property
+    def expected(self):
+        values = ", ".join(repr(value) for value in self.settings["values"])
+        condition = f"Each reading in {self.settings['column']} is one of {values}."
+        if self.expected_values:
+            required = ", ".join(map(repr, self.expected_values.values()))
+            condition += f" Each expected value must appear at least once ({required})."
+        return condition
+
+    def consume(self, chunk):
+        column = self.settings["column"]
+        readings = chunk.frame[column].str.strip().str.casefold()
+        if self.missing:
+            for value in readings[readings.isin(self.missing)].unique():
+                del self.missing[value]
+        fails = ~readings.isin(self.allowed)
+        self.violations += int(fails.sum())
+        for index in fails.index[fails][:max(0, EVIDENCE_LIMIT - len(self.evidence))]:
+            self.evidence.append({"Issue": "Unexpected value", "Data row": chunk.offset + index + 1,
+                                  "Observed": display(chunk.frame.at[index, column])})
+
+    def finish(self, rows):
+        observed = f"{rows:,} values checked" if rows else "The CSV has no data rows."
+        if self.missing:
+            for value in self.missing.values():
+                self.issue("Missing expected value", Expected=value)
+            missing = ", ".join(map(repr, self.missing.values()))
+            observed += f" · Missing expected values · {missing}"
+        return self.result(observed, blocked=rows == 0 and not self.expected_values)
+
+
+RULES = {
+    "sampling": SamplingInterval, "transitions": OrderedTransitions,
+    "range": NumericRange, "allowed": AllowedValues,
+}
+
+
+def name_value(value) -> str:
+    if not isinstance(value, str) or not 0 < len(value.strip()) <= 120 or not value.strip().isprintable():
+        raise ValueError("Enter a name with 1–120 printable characters.")
+    return value.strip()
+
+
+def default_criterion(kind: str, *, name=None, enabled=True) -> Criterion:
+    rule = RULES[kind]
+    return Criterion(name or rule.label, kind, {p.key: p.default for p in rule.parameters}, enabled)
+
+
+def expected_condition(criterion: Criterion) -> str:
+    with localcontext(prec=DECIMAL_PRECISION):
+        return RULES[criterion.kind](criterion).expected
+
+
+def validate_criterion(criterion: Criterion) -> Criterion:
+    rule = RULES.get(criterion.kind)
+    if rule is None or type(criterion.enabled) is not bool:
+        raise ValueError("Unsupported criterion.")
+    options = {}
+    for parameter in rule.parameters:
+        value = criterion.options.get(parameter.key)
+        if parameter.kind == "optional_decimal" and value is None:
+            # Suites saved before expected ranges have no bounds.
+            options[parameter.key] = None
+            continue
+        if parameter.kind == "allowed_subset":
+            value = criterion.options.get(parameter.key, parameter.default)
+            if not isinstance(value, (tuple, list)) or any(
+                not isinstance(item, str) or not item.strip() for item in value
+            ):
+                raise ValueError(f"{parameter.label} must be a list of nonblank values.")
+            value = tuple(item.strip() for item in value)
+        elif parameter.kind in {"columns", "lines"}:
+            if not isinstance(value, (tuple, list)) or not value or any(
+                not isinstance(item, str) or not item.strip() for item in value
+            ):
+                raise ValueError(f"{parameter.label} requires at least one entry.")
+            value = tuple(item.strip() if parameter.kind == "lines" else item for item in value)
+            if len(set(value)) != len(value):
+                raise ValueError(f"{parameter.label} contains duplicates.")
+        elif not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{parameter.label} is required.")
+        elif parameter.kind != "column":
+            value = value.strip()
+        if parameter.kind in {"decimal", "optional_decimal"} and decimal_value(value) is None:
+            raise ValueError(f"{parameter.label} must be a finite number.")
+        options[parameter.key] = value
+    validated = Criterion(name_value(criterion.name), criterion.kind, options, criterion.enabled)
+    with localcontext(prec=DECIMAL_PRECISION):
+        rule(validated)
+    return validated
+
+
+def validate_suite(name, criteria) -> tuple[Criterion, ...]:
+    name_value(name)
+    if not 1 <= len(criteria) <= MAX_RULES:
+        raise ValueError(f"A suite requires 1–{MAX_RULES} criteria.")
+    rules = tuple(map(validate_criterion, criteria))
+    if len({rule.name.casefold() for rule in rules}) != len(rules):
+        raise ValueError("Criterion names must be unique within a suite.")
+    return rules
+
+
+STARTER = Suite("starter", 1, "Timing and power", (
+    default_criterion("sampling", name="100 Hz sampling"),
+    default_criterion("transitions", name="Power-on sequence"),
+))
+
+
+def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=False) -> Verification:
+    header = dataset.header or inspect_source(dataset.source)
+    results, evaluators = {}, {}
+    timestamp = datetime.now(timezone.utc)
+    rows = None
+    with localcontext(prec=DECIMAL_PRECISION):
+        for i, criterion in enumerate(validate_suite(suite.name, suite.criteria)):
+            if not criterion.enabled:
+                continue
+            rule = RULES[criterion.kind](criterion)
+            if header.report_time and rule.settings.get("time") == "% Time":
+                rule.settings = {**rule.settings, "time": header.report_time}
+            missing = sorted(set(rule.columns).difference(header.columns))
+            if missing:
+                results[i] = rule.result("Missing columns · " + ", ".join(missing), blocked=True)
+            else:
+                evaluators[i] = rule
+        if evaluators:
+            needed = {column for rule in evaluators.values() for column in rule.columns}
+            columns = [column for column in header.columns if column in needed]
+            rows = 0
+            with INGEST_LOCK:
+                process = psutil.Process()
+                if process.memory_info().rss + 3 * MAX_FRAME_MB * 1024**2 > MAX_PROCESS_MB * 1024**2:
+                    raise ValueError("Server memory budget is busy. Retry after clearing unused datasets.")
+                check_cancelled()
+                with _verification_chunks(dataset, header, columns, chunk_rows) as chunks:
+                    for frame in chunks:
+                        check_cancelled()
+                        if frame.empty:
+                            continue
+                        size = int(frame.memory_usage(deep=True).sum())
+                        if (size > MAX_FRAME_MB * 1024**2
+                                or process.memory_info().rss + 2 * size > MAX_PROCESS_MB * 1024**2):
+                            raise ValueError("Verification exceeded the server memory budget.")
+                        chunk = Chunk(frame.reset_index(drop=True), rows)
+                        for rule in evaluators.values():
+                            check_cancelled()
+                            rule.consume(chunk)
+                        rows += len(frame)
+            results.update({i: rule.finish(rows) for i, rule in evaluators.items()})
+    check_cancelled()
+    return Verification(dataset.name, suite, timestamp, rows,
+                        tuple(results[i] for i in sorted(results)), draft)
+
+
+def _verification_chunks(dataset, header, columns, chunk_rows):
+    return closing(_read_csv_chunks(
+        dataset.source, header, usecols=columns, dtype=str, keep_default_na=False,
+        chunksize=max(1, min(chunk_rows, 100_000 // len(columns))),
+    ))

@@ -31,7 +31,7 @@ def _settings(name, columns, exclusions, view_mode):
     name = name.strip() if isinstance(name, str) else ""
     if not name or len(name) > MAX_NAME_LENGTH or not name.isprintable():
         raise PresetError(
-            f"Enter a preset name with 1–{MAX_NAME_LENGTH} printable characters to the 'Active preset' field."
+            f"Enter a preset name with 1–{MAX_NAME_LENGTH} printable characters."
         )
     for fields in (columns, exclusions):
         if (not isinstance(fields, (list, tuple))
@@ -151,4 +151,5 @@ class PresetStore:
     @staticmethod
     def _check_revision(result):
         if result.rowcount != 1:
-            raise PresetError("This preset changed or was deleted. Apply the latest version if it still exists, or choose another preset.")
+            raise PresetError("This preset changed or was deleted. Close this dialog to reload the saved "
+                              "preset or save your current settings as a new preset.")

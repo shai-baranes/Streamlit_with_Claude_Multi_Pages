@@ -33,9 +33,9 @@ def test_shared_store_round_trip_and_revisions(store):
         reopened.save("STRASSE ✈️", ["A"], [])
     updated = reopened.save("A new name", ["A"], [], previous=original)
     assert updated.id == original.id
-    with pytest.raises(PresetError, match="Apply the latest version"):
+    with pytest.raises(PresetError, match="changed or was deleted"):
         store.save("Third name", ["A"], [], previous=original)
-    with pytest.raises(PresetError, match="Apply the latest version"):
+    with pytest.raises(PresetError, match="changed or was deleted"):
         store.delete(original)
     store.delete(updated)
     assert reopened.list() == []
@@ -76,6 +76,28 @@ def page(columns):
     return app.run()
 
 
+def choose(app, preset_id):
+    return widget(app, "selectbox", "Preset").select(preset_id).run()
+
+
+def save_new(app, name):
+    widget(app, "button", "Save as new preset").click().run()
+    widget(app, "text_input", "Preset name").set_value(name)
+    widget(app, "button", "Save new preset").click().run()
+
+
+def columns(app):
+    return widget(app, "multiselect", "Select columns to display")
+
+
+def mode(app):
+    return widget(app, "selectbox", "View mode")
+
+
+def dirty(app):
+    return any("Unsaved changes" in item.value for item in app.markdown)
+
+
 def test_legacy_presets_keep_current_view_mode_until_updated(store):
     with sqlite3.connect(store.path) as db:
         db.executescript("""
@@ -90,99 +112,136 @@ def test_legacy_presets_keep_current_view_mode_until_updated(store):
     db.close()
     assert store.list()[0].view_mode is None
     app = page(["A"])
-    widget(app, "selectbox", "View mode").set_value("Full").run()
-    widget(app, "selectbox", "Saved presets").select("old").run()
-    widget(app, "button", "Apply preset").click().run()
-    assert widget(app, "selectbox", "View mode").value == "Full"
-    widget(app, "selectbox", "View mode").set_value("Stacked by All").run()
-    assert widget(app, "text_input", "Active preset").value == ""
-    widget(app, "button", "Update selected").click().run()
+    mode(app).select("Full").run()
+    choose(app, "old")
+    widget(app, "button", "Discard and switch").click().run()
+    assert mode(app).value == "Full"
+    assert not dirty(app)
+    mode(app).select("Stacked by All").run()
+    widget(app, "button", "Save preset").click().run()
+    widget(app, "button", "Save changes").click().run()
     assert store.list()[0].view_mode == "Stacked by All"
-    widget(app, "selectbox", "View mode").set_value("Full").run()
-    widget(app, "button", "Apply preset").click().run()
-    assert widget(app, "selectbox", "View mode").value == "Stacked by All"
+    mode(app).select("Full").run()
+    widget(app, "button", "Reload saved preset").click().run()
+    widget(app, "button", "Discard and switch").click().run()
+    assert mode(app).value == "Stacked by All"
     assert not app.exception
 
 
 def test_presets_save_hidden_exclusions_and_apply_in_another_session(store):
     author = page(["A", "B", "C"])
     reader = page(["A", "B"])
-    widget(author, "multiselect", "Select columns to display").set_value(["C", "B", "A"]).run()
-    widget(author, "selectbox", "View mode").set_value("Stacked by All").run()
+    assert widget(author, "button", "Save as new preset").disabled
+    columns(author).set_value(["C", "B", "A"]).run()
+    mode(author).select("Stacked by All").run()
     widget(author, "multiselect", "Exclusion rule").set_value(["B", "C"]).run()
-    widget(author, "selectbox", "View mode").set_value("Full").run()
-    widget(author, "text_input", "Active preset").set_value("Flight ✈️")
-    widget(author, "button", "Save new").click().run()
-    assert store.list()[0].exclusions == ("B", "C")
+    mode(author).select("Full").run()
+    save_new(author, "Flight ✈️")
+    saved, = store.list()
+    assert saved.exclusions == ("B", "C")
+    assert widget(author, "selectbox", "Preset").value == saved.id
+    assert not dirty(author)
 
     reader.run()
-    choice = widget(reader, "selectbox", "Saved presets")
-    assert choice.options == ["Flight ✈️"]
-    assert widget(reader, "multiselect", "Select columns to display").value == []
-    choice.select(store.list()[0].id).run()
-    widget(reader, "button", "Apply preset").click().run()
-    assert widget(reader, "multiselect", "Select columns to display").value == ["B", "A"]
-    assert "Unavailable display columns: C" in [item.value for item in reader.text]
-    assert any("Exclusions omitted" in item.value and "C" in item.value for item in reader.text)
-    assert widget(reader, "selectbox", "View mode").value == "Full"
-    widget(reader, "selectbox", "View mode").set_value("Stacked by All").run().run()
+    assert widget(reader, "selectbox", "Preset").options == ["Custom view", "Flight ✈️"]
+    assert columns(reader).value == []
+    choose(reader, saved.id)
+    assert columns(reader).value == ["B", "A"]
+    assert any(item.value.startswith("Unavailable display columns") and item.value.endswith("C")
+               for item in reader.text)
+    assert any("Exclusions omitted" in item.value and item.value.endswith("C") for item in reader.text)
+    assert not dirty(reader)
+    assert mode(reader).value == "Full"
+    mode(reader).select("Stacked by All").run()
     assert widget(reader, "multiselect", "Exclusion rule").value == ["B"]
-    assert widget(author, "multiselect", "Select columns to display").value == ["C", "B", "A"]
+    assert columns(author).value == ["C", "B", "A"]
     assert not author.exception and not reader.exception
 
 
-def test_adjust_exclusions_and_keep_settings_without_matching_columns(store):
-    partial = store.save("Partial", ["C", "B"], ["B"])
+def test_partial_apply_and_reduced_overwrite_confirmation(store):
+    partial = store.save("Partial", ["C", "B"], ["B"], view_mode="Stacked by All")
     unrelated = store.save("Unrelated", ["Z"], [])
     app = page(["A", "B"])
-    widget(app, "selectbox", "View mode").set_value("Stacked by All").run()
-    widget(app, "selectbox", "Saved presets").select(partial.id).run()
-    widget(app, "button", "Apply preset").click().run()
-    assert widget(app, "multiselect", "Select columns to display").value == ["B"]
+    choose(app, partial.id)
+    assert columns(app).value == ["B"]
     assert widget(app, "multiselect", "Exclusion rule").value == []
-    assert any(item.value.endswith(": B") and "Exclusions omitted" in item.value for item in app.text)
+    assert any(item.value.endswith("B") and "Exclusions omitted" in item.value for item in app.text)
 
-    widget(app, "selectbox", "Saved presets").select(unrelated.id).run()
-    widget(app, "button", "Apply preset").click().run()
-    assert widget(app, "multiselect", "Select columns to display").value == ["B"]
+    choose(app, unrelated.id)
+    assert columns(app).value == ["B"]
+    assert widget(app, "selectbox", "Preset").value == partial.id
     assert any("None of this preset" in item.value for item in app.warning)
+
+    widget(app, "button", "Save preset").click().run()
+    assert widget(app, "button", "Save changes").disabled
+    widget(app, "button", "Cancel").click().run()
+    assert store.list() == [partial, unrelated]
+    widget(app, "button", "Save preset").click().run()
+    widget(app, "checkbox", "Replace the saved configuration").check().run()
+    widget(app, "button", "Save changes").click().run()
+    assert store.list()[0].columns == ("B",)
+    assert store.list()[0].exclusions == ()
+    assert store.list()[0].revision == 2
     assert not app.exception
 
 
-def test_update_and_confirm_delete_from_page(store):
+def test_save_rename_copy_and_confirm_delete_from_page(store):
     preset = store.save("Original", ["A"], [])
     app = page(["A", "B"])
-    widget(app, "selectbox", "Saved presets").select(preset.id).run()
-    assert widget(app, "button", "Update selected").disabled
-    widget(app, "button", "Apply preset").click().run()
-    assert not widget(app, "button", "Update selected").disabled
-    widget(app, "multiselect", "Select columns to display").set_value(["B"]).run()
-    store.save("Elsewhere", ["A"], [], previous=preset)
-    widget(app, "button", "Update selected").click().run()
-    assert any("Apply the latest version" in item.value for item in app.error)
-    widget(app, "button", "Apply preset").click().run()
-    assert widget(app, "text_input", "Active preset").value == "Elsewhere"
-    assert widget(app, "multiselect", "Select columns to display").value == ["A"]
-    widget(app, "multiselect", "Select columns to display").set_value(["B"]).run()
-    other = store.save("Other preset", ["A"], [])
+    choose(app, preset.id)
+    columns(app).set_value(["B"]).run()
+    widget(app, "button", "Save preset").click().run()
+    name = widget(app, "text_input", "Preset name")
+    assert name.value == "Original"
+    name.set_value(" ")
+    widget(app, "button", "Save changes").click().run()
+    assert any("printable characters" in item.value for item in app.error)
+    assert widget(app, "text_input", "Preset name").value == " "
+    widget(app, "text_input", "Preset name").set_value("Renamed")
+    widget(app, "button", "Save changes").click().run()
+    renamed, = store.list()
+    assert (renamed.id, renamed.name, renamed.columns, renamed.revision) == (preset.id, "Renamed", ("B",), 2)
+    assert not dirty(app)
+
+    save_new(app, "Copy")
+    copy = store.list()[0]
+    assert copy.name == "Copy" and copy.id != renamed.id and copy.columns == renamed.columns
+    assert widget(app, "selectbox", "Preset").value == copy.id
+    widget(app, "button", "Delete preset").click().run()
+    widget(app, "button", "Cancel").click().run()
+    assert store.list() == [copy, renamed]
+    widget(app, "button", "Delete preset").click().run()
+    assert any("Delete “Copy”" in item.value for item in app.text)
+    app.button(key="confirm_preset_delete").click().run()
+    assert store.list() == [renamed]
+    assert widget(app, "selectbox", "Preset").value == ""
+    assert columns(app).value == ["B"]
+    assert not app.exception
+
+
+def test_concurrent_update_and_delete_preserve_table_edits(store):
+    preset = store.save("Original", ["A"], [])
+    app = page(["A", "B"])
+    choose(app, preset.id)
+    columns(app).set_value(["B"]).run()
+    widget(app, "button", "Save preset").click().run()
+    updated = store.save("Elsewhere", ["A"], [], previous=preset)
+    widget(app, "button", "Save changes").click().run()
+    assert any("changed or was deleted" in item.value for item in app.error)
+    widget(app, "button", "Cancel").click().run()
+    assert widget(app, "button", "Save preset").disabled
+    assert any("Revision 2 is available" in item.value for item in app.warning)
+    assert columns(app).value == ["B"]
+    widget(app, "button", "Reload saved preset").click().run()
+    widget(app, "button", "Discard and switch").click().run()
+    assert columns(app).value == ["A"] and not dirty(app)
+
+    columns(app).set_value(["B"]).run()
+    store.delete(updated)
     app.run()
-    widget(app, "selectbox", "Saved presets").select(other.id).run()
-    widget(app, "button", "Update selected").click().run()
-    assert [(p.name, p.columns) for p in store.list()] == [
-        ("Elsewhere", ("B",)), ("Other preset", ("A",))
-    ]
-    assert widget(app, "text_input", "Active preset").value == "Elsewhere"
-    assert widget(app, "selectbox", "Saved presets").value == preset.id
-    widget(app, "text_input", "Active preset").set_value("Renamed")
-    widget(app, "button", "Update selected").click().run()
-    choice = widget(app, "selectbox", "Saved presets")
-    assert choice.value == preset.id
-    assert choice.options == ["Other preset", "Renamed"]
-    assert widget(app, "text_input", "Active preset").value == "Renamed"
-    widget(app, "button", "Delete selected").click().run()
-    assert store.list()
-    widget(app, "button", "Confirm delete").click().run()
-    assert store.list() == [other]
+    assert columns(app).value == ["B"] and dirty(app)
+    assert widget(app, "selectbox", "Preset").value == ""
+    assert any("active preset was deleted" in item.value for item in app.warning)
     assert not app.exception
 
 
@@ -191,11 +250,11 @@ def test_presets_survive_navigation_and_clear(store):
     app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
     app.session_state["df_full"] = pd.DataFrame({"% Time": [0], "A": [1], "B": [2]})
     app.switch_page(f"pages/{PAGE}").run()
-    widget(app, "selectbox", "Saved presets").select(preset.id).run()
-    widget(app, "button", "Apply preset").click().run()
+    choose(app, preset.id)
     app.switch_page("Load CSV.py").run()
     app.switch_page(f"pages/{PAGE}").run()
-    assert widget(app, "multiselect", "Select columns to display").value == ["B", "A"]
+    assert columns(app).value == ["B", "A"]
+    assert widget(app, "selectbox", "Preset").value == preset.id
 
     app.switch_page("Load CSV.py").run()
     widget(app, "button", "Clear dataset").click().run()
@@ -203,38 +262,47 @@ def test_presets_survive_navigation_and_clear(store):
     assert store.list() == [preset]
     app.session_state["df_full"] = pd.DataFrame({"% Time": [0], "A": [1], "B": [2]})
     app.switch_page(f"pages/{PAGE}").run()
-    assert widget(app, "selectbox", "Saved presets").options == ["Flight"]
-    assert widget(app, "multiselect", "Select columns to display").value == []
+    assert widget(app, "selectbox", "Preset").options == ["Custom view", "Flight"]
+    assert columns(app).value == []
     assert not app.exception
 
 
-def test_name_tracks_applied_preset_and_clears_on_settings_changes(store):
+def test_switch_prompts_for_custom_and_saved_edits_and_clears_dirty_on_revert(store):
     first = store.save("First", ["B", "A"], ["B"], view_mode="Stacked by All")
-    second = store.save("Second", ["A", "B"], [])
+    second = store.save("Second", ["A", "B"], [], view_mode="Full")
     app = page(["A", "B"])
 
-    def name():
-        return widget(app, "text_input", "Active preset").value
+    columns(app).set_value(["A"]).run()
+    choose(app, first.id)
+    assert widget(app, "selectbox", "Preset").value == ""
+    widget(app, "button", "Cancel").click().run()
+    assert columns(app).value == ["A"] and dirty(app)
+    choose(app, first.id)
+    widget(app, "button", "Discard and switch").click().run()
+    assert widget(app, "selectbox", "Preset").value == first.id
+    assert columns(app).value == ["B", "A"] and not dirty(app)
 
-    widget(app, "selectbox", "Saved presets").select(first.id).run()
-    assert name() == ""
-    widget(app, "button", "Apply preset").click().run()
-    assert name() == "First"
-    assert widget(app, "button", "Apply preset").disabled
-    widget(app, "text_input", "Active preset").set_value("Draft").run()
-    assert not widget(app, "button", "Apply preset").disabled
-    widget(app, "button", "Apply preset").click().run()
-    assert widget(app, "button", "Apply preset").disabled
-    widget(app, "selectbox", "Saved presets").select(second.id).run()
-    assert not widget(app, "button", "Apply preset").disabled
-    assert name() == "First"
-    assert widget(app, "selectbox", "View mode").value == "Stacked by All"
-    assert name() == "First"
     widget(app, "multiselect", "Exclusion rule").set_value([]).run()
-    assert name() == ""
-    widget(app, "button", "Apply preset").click().run()
-    assert name() == "Second"
-    widget(app, "multiselect", "Select columns to display").set_value(["B"]).run()
-    assert name() == ""
-    assert not widget(app, "button", "Apply preset").disabled
+    assert dirty(app)
+    choose(app, second.id)
+    assert widget(app, "selectbox", "Preset").value == first.id
+    widget(app, "button", "Cancel").click().run()
+    assert mode(app).value == "Stacked by All"
+    assert widget(app, "multiselect", "Exclusion rule").value == []
+    widget(app, "multiselect", "Exclusion rule").set_value(["B"]).run()
+    assert not dirty(app)
+
+    choose(app, second.id)
+    assert columns(app).value == ["A", "B"] and mode(app).value == "Full"
+    assert not dirty(app)
+    choose(app, "")
+    assert columns(app).value == ["A", "B"] and dirty(app)
     assert not app.exception
+
+
+def test_existing_preset_named_custom_view_is_distinguishable(store):
+    saved = store.save("Custom view", ["A"], [])
+    app = page(["A"])
+    assert widget(app, "selectbox", "Preset").options == ["Custom view (no preset)", "Custom view"]
+    choose(app, saved.id)
+    assert columns(app).value == ["A"]

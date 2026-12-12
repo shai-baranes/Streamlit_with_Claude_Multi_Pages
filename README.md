@@ -118,27 +118,26 @@ streamlit run "Load CSV.py" -- [CSV_PATH | --csv_file PATH] [--export-pages-html
 
 ## Shared Seconds stacked-value presets
 
-Open **Presets** above the column controls on the Seconds stacked-values page.
-Set your display columns, exclusion rule, and view mode, enter a name in **Active preset**, and click
-**Save new**. Names appear alphabetically in **Saved presets** and must be unique
-regardless of case. Select a name and click **Apply preset** to restore its
-column order, exclusions, and view mode. The first available saved column becomes the
-anchor. The page reports unavailable columns or adjusted exclusions and keeps
-the current settings if none of the saved columns are loaded. Presets preserve
-the current filters. Older presets keep the current view mode until you update
-them. The exclusion rule takes effect in **Stacked by All**.
+Use the **Preset** toolbar above the column controls on the Seconds
+stacked-values page. Choose a saved preset to apply its display columns,
+column order, exclusion rule, and view mode. If the current view has unsaved
+changes, use **Discard and switch** to continue or **Cancel** to keep editing.
+Choose **Custom view** to keep the current settings and detach them from the
+saved preset. Applying a preset preserves the current filters. Older presets
+keep the current view mode until they are updated.
 
-**Update selected** updates the last preset you applied. Change the settings
-and leave **Active preset** blank to keep the original name. Enter a
-new name to rename it. After updating, the dropdown selects the updated preset.
-**Delete selected** acts on the dropdown selection and asks
-for confirmation. Everyone using the same server can create, update, and delete
-presets. The list updates when you interact with or revisit the page. Click
-**Apply preset** to load the selected preset’s latest settings.
-After a successful apply, the button becomes available again when you change
-the selection, settings, or **Active preset** text, or when a newer revision is available.
-**Active preset** shows the applied preset. Changing the display columns,
-exclusions, or view mode clears the name so you can name the edited settings.
+Set up the table and choose **Save as new preset** to name and share the
+configuration. Names must be unique regardless of case. With a preset active,
+the toolbar shows its saved revision or **Unsaved changes**. Use **Save preset**
+to update its settings or rename it, and **Reload saved preset** to discard
+local edits or retrieve a newer shared revision. **Delete preset** confirms the
+shared deletion and keeps the current table settings as a custom view.
+
+The first available saved column becomes the anchor. The page lists missing
+columns and adjusted exclusions after applying a preset. If no saved columns
+are loaded, the current view stays in place. Saving over a partly applied
+preset requires confirmation. Use **Save as new preset** to keep both versions.
+Exclusions affect change detection in **Stacked by All**.
 
 The server stores names and column settings in
 `local_data/stacked_seconds_presets.sqlite3` under the app installation.

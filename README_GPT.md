@@ -13,6 +13,7 @@ Run one Streamlit server and open it from multiple computers over a trusted LAN 
 | Data retention | Private source file and selected pandas projection per session |
 | Navigation | Data, shared sales filters, and page-specific selections survive page switches |
 | Engineering views | Categorical/numeric filters, grouping, aggregation, full/stacked tables, numeric/datetime trends |
+| Criteria Verification | Run reusable assertion suites against the whole CSV in recorded order and download a report with verdicts and evidence |
 | Sales pages | Existing calculations; missing-schema guidance instead of missing-column errors |
 | Chart point measurements | Shared-X and normalized charts show signed X/Y deltas inline and in full screen; time deltas default to milliseconds |
 | 3D flight simulation | Two adjacent, differently colored aircraft routes share the sample `Seconds` timeline; an adjustable distance limit adds a pink warning sleeve; an optional deterministic terrain surface demonstrates elevation changes |
@@ -130,39 +131,91 @@ controls, and the aircraft separation warning work offline in a
 WebGL-capable browser. The file includes the flight coordinates for up to
 300 playback frames and the terrain grid when available.
 
+## Verify CSV criteria
+
+Open **Criteria Verification**, choose a suite, and click **Run verification**.
+The page reads the retained CSV in source order, including rows and columns
+outside the applied projection. Data row numbers start at 1 and exclude metadata,
+headers, and empty lines. Results are private to the browser session. Each new
+file starts with a fresh result area. **Download HTML report** saves the current
+run's settings, verdicts, and evidence for offline review.
+
+The **Timing and power** suite checks each consecutive pair of elapsed-second
+`% Time` readings against **9–11 ms**, inclusive. Duplicate, backward, and
+unreadable timestamps fail their affected pairs. The power rule uses the first
+row as the initial state and requires at least one complete
+`Power_1 → Power_2 → Power_3 → Power_4` startup, with exactly **200 ms**
+between successive `OFF → ON` edges. It reports out-of-order, simultaneous,
+repeated, and incomplete startups and continues looking for subsequent cycles.
+Time comparisons use the CSV decimal readings. Status conditions trim spaces and
+ignore case.
+
+Select a row in the criteria table and click **Edit selected criterion**.
+Use **Add criterion** to open the template picker. **Apply changes** and
+**Add to suite** update the draft. **Cancel** discards the open edit.
+Built-in templates cover sampling intervals, ordered transitions, inclusive
+numeric ranges, and allowed values. Range and allowed-value rules count blanks
+as violations. In **Numeric range**, set the **Allowed range** for all readings.
+Enable **Require at least one value within an expected range** to also check
+that the column reaches an inclusive interval inside the allowed range.
+Equal expected bounds require an exact numeric match. The live result and HTML
+report show how many readings matched. Zero matches count as one additional
+violation, even when the CSV has only a header.
+
+In **Allowed values**, use **Expected values** to require any subset of the
+allowed list to appear at least once. The check counts each
+unexpected row and each distinct missing expected value. It lists missing
+values in both the live result and the HTML report. Results show all violation
+counts and the first 20 examples per criterion. When a required column is
+absent, its criterion shows **Cannot evaluate** and the remaining criteria
+still run.
+
+Use **Save as new suite** to share a named suite and **Save suite** to publish
+a new revision. The shared file is `local_data/criteria_suites.sqlite3` under the app
+installation. The service account needs write access to that directory. Use
+**Reload saved suite** to retrieve a concurrent update before editing the latest
+revision. Runs against a draft include that draft's exact settings and base
+revision in the report.
+
+To add a template, register an `Evaluator` and its `Parameter` definitions in
+`framework/criteria.py`. The registry supplies the editor fields and column
+projection. Implement `consume` for pandas chunks and `finish` for the verdict.
+Keep state needed for the next chunk, a total violation count, and bounded
+evidence. The framework reads the union of required columns in one scan and
+checks for cancellation between chunks and criteria.
+
 ## Shared Seconds stacked-value presets
 
-Open **Presets** above the column controls on the Seconds stacked-values page.
+Use the **Preset** toolbar above the column controls on the Seconds
+stacked-values page. Choose a saved preset to apply its display columns,
+column order, exclusion rule, and view mode. If the current view has unsaved
+changes, use **Discard and switch** to continue or **Cancel** to keep editing.
+Choose **Custom view** to keep the current settings and detach them from the
+saved preset. Applying a preset preserves the current filters. Older presets
+keep the current view mode until they are updated.
+
+Set up the table and choose **Save as new preset** to name and share the
+configuration. Names must be unique regardless of case. With a preset active,
+the toolbar shows its saved revision or **Unsaved changes**. Use **Save preset**
+to update its settings or rename it, and **Reload saved preset** to discard
+local edits or retrieve a newer shared revision. **Delete preset** confirms the
+shared deletion and keeps the current table settings as a custom view.
+
+The first available saved column becomes the anchor. The page lists missing
+columns and adjusted exclusions after applying a preset. If no saved columns
+are loaded, the current view stays in place. Saving over a partly applied
+preset requires confirmation. Use **Save as new preset** to keep both versions.
+Exclusions affect change detection in **Stacked by All**.
+
 Drag signal headers to reorder the selected columns in any view mode. In
 **Stacked by Left**, confirm a change to the first signal before rebuilding
 the event rows. The first two columns, **Seconds elapsed** and **Dt [ms]**,
 stay pinned. Presets and downloads use the committed column order.
 
-Set your display columns, exclusion rule, and view mode, enter a name in **Active preset**, and click
-**Save new**. Names appear alphabetically in **Saved presets** and must be unique
-regardless of case. Select a name and click **Apply preset** to restore its
-column order, exclusions, and view mode. The first available saved column becomes the
-anchor. The page reports unavailable columns or adjusted exclusions and keeps
-the current settings if none of the saved columns are loaded. Presets preserve
-the current filters. Older presets keep the current view mode until you update
-them. The exclusion rule takes effect in **Stacked by All**.
-
 In **Stacked by All**, the live table and downloaded HTML highlight each
 included signal cell that triggered its row. The first chronological reading
 is the baseline. Highlights use the preceding filtered reading even when it
 appears on another page or was omitted from the event table.
-
-**Update selected** updates the last preset you applied. Change the settings
-and leave **Active preset** blank to keep the original name. Enter a
-new name to rename it. After updating, the dropdown selects the updated preset.
-**Delete selected** acts on the dropdown selection and asks
-for confirmation. Everyone using the same server can create, update, and delete
-presets. The list updates when you interact with or revisit the page. Click
-**Apply preset** to load the selected preset’s latest settings.
-After a successful apply, the button becomes available again when you change
-the selection, settings, or **Active preset** text, or when a newer revision is available.
-**Active preset** shows the applied preset. Changing the display columns,
-exclusions, or view mode clears the name so you can name the edited settings.
 
 The server stores names and column settings in
 `local_data/stacked_seconds_presets.sqlite3` under the app installation.

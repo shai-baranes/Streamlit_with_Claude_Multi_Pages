@@ -1,0 +1,81 @@
+"""Shared suite definitions. Verification results stay in session state."""
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+import json
+from pathlib import Path
+import sqlite3
+from uuid import uuid4
+
+from framework.criteria import Criterion, STARTER, Suite, name_value, validate_suite
+
+STORE_PATH = Path(__file__).resolve().parent.parent / "local_data" / "criteria_suites.sqlite3"
+
+
+class SuiteError(ValueError):
+    pass
+
+
+class SuiteStore:
+    def __init__(self, path=None):
+        self.path = STORE_PATH if path is None else Path(path)
+
+    @contextmanager
+    def connect(self, *, write=False):
+        try:
+            if write:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "rwc" if write else "ro"
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + f"?mode={mode}",
+                                         uri=True, timeout=2)) as db, db:
+                if write:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("""
+                        CREATE TABLE IF NOT EXISTS suites (
+                            id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
+                            name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+                            criteria TEXT NOT NULL
+                        )
+                    """)
+                yield db
+        except sqlite3.IntegrityError as error:
+            raise SuiteError("A suite with this name already exists.") from error
+        except (OSError, sqlite3.Error) as error:
+            raise SuiteError("Unable to access the shared suite store. Check the server's local_data directory.") from error
+
+    def list(self) -> list[Suite]:
+        try:
+            self.path.stat()
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            raise SuiteError("Unable to read the shared suite store.") from error
+        with self.connect() as db:
+            rows = db.execute("SELECT id, revision, name, criteria FROM suites ORDER BY name_key").fetchall()
+        try:
+            return [
+                Suite(id_, revision, name, validate_suite(name, [Criterion(**rule) for rule in json.loads(payload)]))
+                for id_, revision, name, payload in rows
+            ]
+        except (ValueError, TypeError, AttributeError) as error:
+            raise SuiteError("The shared suite store contains an invalid definition.") from error
+
+    def save(self, name, criteria, *, previous: Suite | None = None) -> Suite:
+        name = name_value(name)
+        if name.casefold() == STARTER.name.casefold() or (previous and previous.id == STARTER.id):
+            raise SuiteError("Choose a different name for your shared suite.")
+        criteria = validate_suite(name, criteria)
+        payload = json.dumps([asdict(rule) for rule in criteria])
+        with self.connect(write=True) as db:
+            if previous is None:
+                id_, revision = uuid4().hex, 1
+                db.execute("INSERT INTO suites VALUES (?, ?, ?, ?, ?)",
+                           (id_, revision, name, name.casefold(), payload))
+            else:
+                id_, revision = previous.id, previous.revision + 1
+                cursor = db.execute("""
+                    UPDATE suites SET revision = ?, name = ?, name_key = ?, criteria = ?
+                    WHERE id = ? AND revision = ?
+                """, (revision, name, name.casefold(), payload, id_, previous.revision))
+                if cursor.rowcount != 1:
+                    raise SuiteError("This suite changed. Reload the saved suite before updating it.")
+        return Suite(id_, revision, name, criteria)

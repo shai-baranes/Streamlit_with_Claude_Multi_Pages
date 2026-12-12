@@ -1,0 +1,69 @@
+/* The app theme uses white for both the page and widget fills. Scope the
+   stronger field boundaries to the criteria and preset editors. */
+[role="dialog"]:has(:is(.st-key-criteria-editor, .st-key-preset-editor)) {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) [data-testid="stWidgetLabel"] p {
+    color: #1e293b;
+    font-size: .875rem;
+    font-weight: 650;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) :is(
+    [data-testid="stTextInputRootElement"],
+    [data-testid="stTextArea"] textarea,
+    .react-aria-ComboBox > [role="group"]
+) {
+    background: #fff;
+    border: 1px solid #64748b;
+    border-radius: .4rem;
+    color: #0f172a;
+    font-size: 16px;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) :is(
+    [data-testid="stTextInputRootElement"],
+    [data-testid="stTextArea"] textarea,
+    .react-aria-ComboBox > [role="group"]
+):focus-within {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) :is(input, textarea, [role="combobox"]) {
+    color: #0f172a;
+    font-size: 16px;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) :is(input, textarea)::placeholder {
+    color: #475569;
+    opacity: 1;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) [data-testid="stCaptionContainer"] p {
+    color: #475569;
+    font-size: .8125rem;
+    font-weight: 400;
+}
+:is(.st-key-criteria-editor, .st-key-criteria-controls, .st-key-preset-editor, .st-key-preset-controls) [data-testid="stCaptionContainer"] {
+    opacity: 1;
+}
+:is(.st-key-criteria-preview, .st-key-preset-preview) {
+    border-inline-start: 3px solid #64748b;
+    padding: .55rem .8rem;
+    gap: .2rem;
+}
+:is(.st-key-criteria-editor, .st-key-preset-editor, .st-key-preset-controls) [data-testid="stText"] {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+:is(.st-key-criteria-editor, .st-key-preset-editor, .st-key-preset-controls) button:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+}
+@media (max-width: 600px) {
+    .st-key-criteria-editor [class*="st-key-criteria-field-pair-"] [data-testid="stHorizontalBlock"] {
+        flex-direction: column;
+        gap: .75rem;
+    }
+    .st-key-criteria-editor [class*="st-key-criteria-field-pair-"] [data-testid="stColumn"] {
+        width: 100% !important;
+        flex: 1 1 auto;
+    }
+}

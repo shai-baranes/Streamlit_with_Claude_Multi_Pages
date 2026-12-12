@@ -5,7 +5,7 @@ from weakref import ref
 import streamlit as st
 
 WIDGETS = {'checkbox', 'toggle', 'selectbox', 'multiselect', 'slider', 'radio',
-           'number_input', 'text_input', 'date_input'}
+           'number_input', 'text_input', 'text_area', 'date_input'}
 
 # Helpers in other modules can join the current export without sharing page data.
 _active_export = ContextVar("active_html_export", default=None)
