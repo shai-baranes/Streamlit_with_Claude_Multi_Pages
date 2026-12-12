@@ -1,8 +1,10 @@
 """Bounded, source-order verification of a retained CSV."""
+from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
+from operator import eq, gt, lt
 import re
 from typing import ClassVar
 
@@ -10,7 +12,7 @@ import pandas as pd
 import psutil
 
 from framework.admin_runtime import check_cancelled
-from framework.config import MAX_FRAME_MB, MAX_PROCESS_MB
+from framework.config import MAX_FRAME_MB, MAX_PREVIEW, MAX_PROCESS_MB
 from framework.data import Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source
 
 PASS = "Pass"
@@ -61,6 +63,7 @@ class Parameter:
     label: str
     kind: str
     default: str | tuple[str, ...] | None
+    default_if_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -314,6 +317,267 @@ class OrderedTransitions(Evaluator):
         return self.result(observed)
 
 
+TRIGGER_CONDITIONS = {"eq": "Reaches value/state", "gt": "Crosses above", "lt": "Crosses below"}
+RESPONSE_CONDITIONS = {"eq": "Reaches value/state", "gt": "Is above", "lt": "Is below"}
+COMPARISONS = {"eq": eq, "gt": gt, "lt": lt}
+
+
+class SignalCondition:
+    def __init__(self, operator, value, label):
+        number = decimal_value(value)
+        if number is None and operator != "eq":
+            raise ValueError(f"{label} must be a finite number for a threshold condition.")
+        self.numeric = number is not None
+        self.target = number if self.numeric else value.casefold()
+        self.compare = COMPARISONS[operator]
+
+    def readings(self, chunk, column):
+        if self.numeric:
+            return chunk.numeric(column)
+        return chunk.frame[column].str.strip().str.casefold()
+
+    def matches(self, reading):
+        if reading is None or reading == "":
+            return None
+        return self.compare(reading, self.target)
+
+    def matches_start(self, raw):
+        reading = decimal_value(raw) if self.numeric else raw.strip().casefold()
+        return self.matches(reading)
+
+
+RESPONSE_TIMING_MODES = {"range": "Delay range", "specific": "Specific delay"}
+
+
+def response_interval(options):
+    """Resolve either timing mode to inclusive decimal bounds in milliseconds."""
+    def delay(key, default, label):
+        value = decimal_value(options.get(key, default))
+        if value is None or value < 0:
+            raise ValueError(f"{label} must be a finite nonnegative number.")
+        return value
+
+    mode = options.get("timing_mode", "range")
+    if mode == "range":
+        lower = delay("minimum_delay", "0", "Minimum delay")
+        upper = delay("deadline", "200", "Maximum delay")
+        if lower > upper:
+            raise ValueError("Minimum delay must be less than or equal to maximum delay.")
+        return lower, upper
+    if mode != "specific":
+        raise ValueError("Choose a supported response timing mode.")
+    target = delay("expected_delay", "200", "Expected delay")
+    tolerance = delay("delay_tolerance", "0", "Tolerance") if options.get("delay_tolerance") is not None else Decimal(0)
+    if tolerance > target:
+        raise ValueError("Tolerance must be less than or equal to expected delay.")
+    return target - tolerance, target + tolerance
+
+
+def format_response_interval(lower, upper):
+    if lower == upper:
+        return f"{milliseconds(lower)} ms exactly"
+    return f"{milliseconds(lower)}–{milliseconds(upper)} ms, inclusive"
+
+
+class TriggerResponse(Evaluator):
+    label = "Trigger and response"
+    parameters = (
+        TIME,
+        Parameter("trigger_channel", "Trigger channel", "column", ""),
+        Parameter("trigger_condition", "Trigger condition", "choice", "eq"),
+        Parameter("trigger_value", "Trigger value", "text", ""),
+        Parameter("trigger_start", "Trigger starting value", "optional_text", None),
+        Parameter("response_channel", "Response channel", "column", ""),
+        Parameter("response_condition", "Response condition", "choice", "eq"),
+        Parameter("response_value", "Response value", "text", ""),
+        Parameter("response_start", "Response starting value", "optional_text", None),
+        Parameter("timing_mode", "Timing mode", "choice", "range", default_if_missing=True),
+        Parameter("minimum_delay", "Minimum delay (ms)", "decimal", "0", default_if_missing=True),
+        Parameter("deadline", "Maximum delay (ms)", "decimal", "200", default_if_missing=True),
+        Parameter("expected_delay", "Expected delay (ms)", "decimal", "200", default_if_missing=True),
+        Parameter("delay_tolerance", "Tolerance (± ms)", "optional_decimal", None),
+    )
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        options = self.settings
+        if len(set(self.columns)) != 3:
+            raise ValueError("Choose two distinct channels and a separate time column.")
+        if (options["trigger_condition"] not in TRIGGER_CONDITIONS
+                or options["response_condition"] not in RESPONSE_CONDITIONS):
+            raise ValueError("Choose a supported trigger and response condition.")
+        self.trigger = SignalCondition(options["trigger_condition"], options["trigger_value"], "Trigger value")
+        self.response = SignalCondition(options["response_condition"], options["response_value"], "Response value")
+        self.lower_ms, self.upper_ms = response_interval(options)
+        self.earliest = self.lower_ms / 1000
+        self.window = self.upper_ms / 1000
+        self.trigger_start = options.get("trigger_start")
+        self.response_start = options.get("response_start")
+        self.response_start_check = (SignalCondition("eq", self.response_start, "Response starting value")
+                                     if self.response_start is not None else None)
+        self.previous_trigger = None
+        self.last_time = None
+        # Keep only triggers whose deadlines are still open, in timestamp order.
+        self.pending = deque()
+        # Retain only displayed failures to fill in the first late response, if one arrives.
+        self.expired_evidence = []
+        self.incorrect_starts = self.early = 0
+        self.triggers = self.passed = 0
+        self.minimum = self.maximum = self.last_match = None
+
+    @property
+    def timing_description(self):
+        mode = RESPONSE_TIMING_MODES[self.settings.get("timing_mode", "range")]
+        return f"{mode} · {format_response_interval(self.lower_ms, self.upper_ms)}"
+
+    @property
+    def response_description(self):
+        condition = {"eq": "equals", "gt": "is above", "lt": "is below"}[self.settings["response_condition"]]
+        return f"{self.settings['response_channel']} {condition} {self.settings['response_value']}"
+
+    @property
+    def expected(self):
+        options = self.settings
+        trigger = {"eq": "reaches", "gt": "crosses above", "lt": "crosses below"}[options["trigger_condition"]]
+        description = (f"When {options['trigger_channel']} {trigger} {options['trigger_value']}, "
+                       f"{self.response_description}. {self.timing_description}.")
+        if self.trigger_start is not None:
+            description += f" First data row requires {options['trigger_channel']} = {self.trigger_start}."
+        if self.response_start is not None:
+            description += f" Each trigger row requires {options['response_channel']} = {self.response_start}."
+        return description
+
+    def check_trigger_start(self, column, raw):
+        condition = SignalCondition("eq", self.trigger_start, "Trigger starting value")
+        if not condition.matches_start(raw):
+            self.issue("Incorrect starting value", **{
+                "Data row": 1, "Channel": column, "Expected": self.trigger_start, "Observed": display(raw),
+            })
+
+    def consume(self, chunk):
+        time_column = self.settings["time"]
+        trigger_column = self.settings["trigger_channel"]
+        response_column = self.settings["response_channel"]
+        if chunk.offset == 0 and self.trigger_start is not None:
+            self.check_trigger_start(trigger_column, chunk.frame[trigger_column].iat[0])
+        rows = zip(chunk.numeric(time_column), self.trigger.readings(chunk, trigger_column),
+                   self.response.readings(chunk, response_column), strict=True)
+        raw_responses = chunk.frame[response_column]
+        for position, (time, trigger_value, response_value) in enumerate(rows):
+            row = chunk.offset + position + 1
+            trigger = self.trigger.matches(trigger_value)
+            response = self.response.matches(response_value)
+            entered = self.previous_trigger is False and trigger is True
+            self.previous_trigger = trigger
+            for column, match in ((trigger_column, trigger), (response_column, response)):
+                if match is None:
+                    self.issue("Missing or invalid channel reading", **{
+                        "Data row": row, "Channel": column, "Observed": display(chunk.frame[column].iat[position]),
+                    })
+            if time is None or (self.last_time is not None and time < self.last_time):
+                self.issue("Missing, invalid, or backward timestamp", **{
+                    "Data row": row, "Observed": display(chunk.frame[time_column].iat[position]),
+                })
+                continue
+            self.last_time = time
+            if self.pending:
+                cutoff = time - self.window
+                if self.pending[0][1] < cutoff:
+                    self.expire(cutoff)
+            if entered:
+                self.open_trigger(row, time, raw_responses.iat[position])
+            if response and (self.pending or self.expired_evidence):
+                self.record_response(time, row, raw_responses.iat[position])
+
+    def open_trigger(self, row, time, raw_response):
+        self.triggers += 1
+        if self.response_start_check and not self.response_start_check.matches_start(raw_response):
+            self.incorrect_starts += 1
+            self.issue("Incorrect response starting value", **{
+                "Trigger row": row, "Trigger time (s)": str(time), "Data row": row, "Elapsed (ms)": "0",
+                "Channel": self.settings["response_channel"], "Expected": self.response_start,
+                "Observed": display(raw_response),
+            })
+        else:
+            self.pending.append((row, time))
+
+    def failure_details(self, trigger_row, trigger_time):
+        return {
+            "Trigger row": trigger_row, "Trigger time (s)": str(trigger_time),
+            "Expected": f"{self.response_description} · {self.timing_description}",
+        }
+
+    def expire(self, cutoff):
+        while self.pending and self.pending[0][1] < cutoff:
+            trigger_row, trigger_time = self.pending.popleft()
+            self.violations += 1
+            if len(self.evidence) < EVIDENCE_LIMIT:
+                example = {"Issue": "Missing response", **self.failure_details(trigger_row, trigger_time)}
+                self.evidence.append(example)
+                self.expired_evidence.append((example, trigger_time))
+
+    @staticmethod
+    def measured_response(trigger_time, time, row, raw_response):
+        return {"Data row": row, "Time (s)": str(time),
+                "Elapsed (ms)": milliseconds((time - trigger_time) * 1000), "Observed": display(raw_response)}
+
+    def record_response(self, time, row, raw_response):
+        for example, trigger_time in self.expired_evidence:
+            example.update(self.measured_response(trigger_time, time, row, raw_response))
+            example["Issue"] = "Response too late"
+        self.expired_evidence.clear()
+        # Later triggers see a shorter delay for this same reading.
+        if self.earliest:
+            cutoff = time - self.earliest
+            while self.pending and self.pending[-1][1] > cutoff:
+                trigger_row, trigger_time = self.pending.pop()
+                self.early += 1
+                self.violations += 1
+                if len(self.evidence) < EVIDENCE_LIMIT:
+                    self.evidence.append({
+                        "Issue": "Response too early", **self.failure_details(trigger_row, trigger_time),
+                        **self.measured_response(trigger_time, time, row, raw_response),
+                    })
+        if self.pending:
+            self.record_matches(time, row)
+
+    def record_matches(self, time, row):
+        _, oldest_time = self.pending[0]
+        newest_row, newest_time = self.pending[-1]
+        shortest, longest = (time - newest_time) * 1000, (time - oldest_time) * 1000
+        self.minimum = shortest if self.minimum is None else min(self.minimum, shortest)
+        self.maximum = longest if self.maximum is None else max(self.maximum, longest)
+        self.last_match = (newest_row, row)
+        self.passed += len(self.pending)
+        self.pending.clear()
+
+    def finish(self, rows):
+        if self.pending:
+            while self.pending and len(self.evidence) < EVIDENCE_LIMIT:
+                row, time = self.pending.popleft()
+                self.issue("Missing response", **self.failure_details(row, time))
+            self.violations += len(self.pending)
+            self.pending.clear()
+        if not self.triggers:
+            self.issue("No trigger was observed.")
+        missed = self.triggers - self.passed - self.incorrect_starts - self.early
+        counts = [(self.triggers, "trigger"), (self.passed, "successful response"), (missed, "missed response")]
+        if self.incorrect_starts:
+            counts.append((self.incorrect_starts, "incorrect response starting value"))
+        if self.early:
+            counts.append((self.early, "early response"))
+        observed = " · ".join(f"{count:,} {label}{'' if count == 1 else 's'}" for count, label in counts)
+        if not self.triggers:
+            observed += " · No trigger was observed."
+        if self.last_match:
+            if self.minimum == self.maximum:
+                observed += f" · Successful delay {milliseconds(self.minimum)} ms"
+            else:
+                observed += f" · Successful delays {milliseconds(self.minimum)}–{milliseconds(self.maximum)} ms"
+            observed += f" · Last match at data rows {self.last_match[0]} → {self.last_match[1]}"
+        return self.result(observed)
+
+
 class NumericRange(Evaluator):
     label = "Numeric range"
     parameters = (Parameter("column", "Numeric column", "column", ""),
@@ -420,7 +684,7 @@ class AllowedValues(Evaluator):
 
 
 RULES = {
-    "sampling": SamplingInterval, "transitions": OrderedTransitions,
+    "sampling": SamplingInterval, "transitions": OrderedTransitions, "trigger_response": TriggerResponse,
     "range": NumericRange, "allowed": AllowedValues,
 }
 
@@ -447,9 +711,8 @@ def validate_criterion(criterion: Criterion) -> Criterion:
         raise ValueError("Unsupported criterion.")
     options = {}
     for parameter in rule.parameters:
-        value = criterion.options.get(parameter.key)
-        if parameter.kind == "optional_decimal" and value is None:
-            # Suites saved before expected ranges have no bounds.
+        value = criterion.options.get(parameter.key, parameter.default if parameter.default_if_missing else None)
+        if parameter.kind in {"optional_decimal", "optional_text"} and value is None:
             options[parameter.key] = None
             continue
         if parameter.kind == "allowed_subset":
@@ -508,9 +771,13 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
             rule = RULES[criterion.kind](criterion)
             if header.report_time and rule.settings.get("time") == "% Time":
                 rule.settings = {**rule.settings, "time": header.report_time}
-            missing = sorted(set(rule.columns).difference(header.columns))
+            required = set(rule.columns)
+            missing = sorted(required.difference(header.columns))
             if missing:
                 results[i] = rule.result("Missing columns · " + ", ".join(missing), blocked=True)
+            elif isinstance(rule, TriggerResponse) and len(required) != 3:
+                # The portable "% Time" selector can resolve to a selected signal column.
+                results[i] = rule.result("Choose two distinct channels and a separate time column.", blocked=True)
             else:
                 evaluators[i] = rule
         if evaluators:
@@ -547,3 +814,49 @@ def _verification_chunks(dataset, header, columns, chunk_rows):
         dataset.source, header, usecols=columns, dtype=str, keep_default_na=False,
         chunksize=max(1, min(chunk_rows, 100_000 // len(columns))),
     ))
+
+
+@dataclass(frozen=True)
+class StateSuggestions:
+    values: tuple[str, ...]
+    limited: bool
+
+
+def channel_state_suggestions(dataset: Dataset, column: str) -> StateSuggestions | None:
+    """Read source states even when the column or rows are outside the projection."""
+    header = dataset.header or inspect_source(dataset.source)
+    if column not in header.columns:
+        return None
+
+    states = {}
+    has_text = limited = False
+    with INGEST_LOCK:
+        process = psutil.Process()
+        if process.memory_info().rss >= MAX_PROCESS_MB * 1024**2:
+            raise ValueError("Server memory budget is busy.")
+        with _verification_chunks(dataset, header, [column], 10_000) as chunks:
+            for frame in chunks:
+                check_cancelled()
+                if (int(frame.memory_usage(deep=True).sum()) > MAX_FRAME_MB * 1024**2
+                        or process.memory_info().rss >= MAX_PROCESS_MB * 1024**2):
+                    raise ValueError("Reading channel values exceeded the server memory budget.")
+                for raw in frame[column].unique():
+                    value = raw.strip()
+                    if not value:
+                        continue
+                    # Short labels keep the dropdown payload and session cache bounded.
+                    if len(value) > 256:
+                        has_text = has_text or decimal_value(value) is None
+                        limited = True
+                    else:
+                        normalized = value.casefold()
+                        if normalized in states:
+                            continue
+                        has_text = has_text or decimal_value(value) is None
+                        if len(states) < MAX_PREVIEW:
+                            states[normalized] = value
+                        else:
+                            limited = True
+                    if has_text and len(states) >= MAX_PREVIEW and limited:
+                        return StateSuggestions(tuple(states.values()), limited=True)
+    return StateSuggestions(tuple(states.values()), limited) if has_text else None

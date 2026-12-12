@@ -5,7 +5,7 @@ from weakref import ref
 import streamlit as st
 
 WIDGETS = {'checkbox', 'toggle', 'selectbox', 'multiselect', 'slider', 'radio',
-           'number_input', 'text_input', 'text_area', 'date_input'}
+           'number_input', 'text_input', 'text_area', 'date_input', 'segmented_control'}
 
 # Helpers in other modules can join the current export without sharing page data.
 _active_export = ContextVar("active_html_export", default=None)
@@ -120,7 +120,7 @@ class PersistentUI:
                 current = st.session_state[key]
                 if name == 'multiselect':
                     st.session_state[key] = [v for v in current if v in options]
-                elif current not in options:
+                elif current not in options and not (name == 'selectbox' and kwargs.get('accept_new_options')):
                     if name == 'selectbox' and kwargs.get('index', 0) is None:
                         st.session_state[key] = None
                     elif len(options):

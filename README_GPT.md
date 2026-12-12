@@ -153,8 +153,45 @@ ignore case.
 Select a row in the criteria table and click **Edit selected criterion**.
 Use **Add criterion** to open the template picker. **Apply changes** and
 **Add to suite** update the draft. **Cancel** discards the open edit.
-Built-in templates cover sampling intervals, ordered transitions, inclusive
-numeric ranges, and allowed values. Range and allowed-value rules count blanks
+Built-in templates cover sampling intervals, ordered transitions, trigger and
+response checks, inclusive numeric ranges, and allowed values.
+
+In **Trigger and response**, choose a time column in seconds and two distinct
+signal columns. Channel 1 triggers when it reaches a value or state, crosses
+strictly above a threshold, or crosses strictly below one. The first data row
+establishes the baseline. A condition that stays true produces a single trigger
+until the signal leaves the condition and enters it again.
+
+Set Channel 2 to match a value or state, be above a threshold, or be below one.
+For a channel with text states, search the CSV suggestions in the value and
+optional starting-value fields, or type your own value and press Enter. The
+suggestions come from the entire CSV, even outside the applied projection, and
+are limited by the configured preview count. Long entries may also be omitted.
+Switching channels keeps the current entry editable. Numeric thresholds and
+numeric channels use text entry.
+Under **Response timeframe**, use **Delay range** for inclusive minimum and
+maximum delays in milliseconds. Existing saved checks open in this mode with a
+0 ms minimum and their saved maximum. Use **Specific delay** for an exact delay.
+Turn on **Allow tolerance** to accept delays up to that many milliseconds on
+either side. Fractional delays and tolerance use exact decimal comparisons.
+
+The first matching reading determines the delay for each trigger. An early
+response fails even if it stays active until the accepted interval. One reading
+can satisfy overlapping triggers. **Verify trigger starting value** checks
+Channel 1 on the first data row. **Verify response starting value** checks
+Channel 2 on every trigger row, including when the timing interval includes
+0 ms. A response on the trigger row counts as 0 ms and must satisfy any
+configured response starting value on that same row. Text states ignore case
+and surrounding whitespace.
+
+The criterion fails if no trigger occurs or any trigger lacks a response in
+time, including an open window at the end of the file. Missing or unreadable
+channel readings and invalid or backward timestamps count as violations. The
+results and HTML report show trigger counts, successful delays, and failure
+evidence with source row numbers. For the sample CSV, **Power_1** reaching
+**ON** and **Power_2** reaching **ON** passes with a maximum delay of **200 ms**.
+
+Range and allowed-value rules count blanks
 as violations. In **Numeric range**, set the **Allowed range** for all readings.
 Enable **Require at least one value within an expected range** to also check
 that the column reaches an inclusive interval inside the allowed range.

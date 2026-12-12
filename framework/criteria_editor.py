@@ -1,11 +1,16 @@
 """Focused dialogs for changes to a criteria suite."""
 from dataclasses import replace
+from decimal import localcontext
 
-from framework.criteria import RULES, Criterion, default_criterion, expected_condition, validate_criterion
+from framework.criteria import (DECIMAL_PRECISION, RESPONSE_CONDITIONS, RESPONSE_TIMING_MODES, RULES,
+                                TRIGGER_CONDITIONS, Criterion, channel_state_suggestions, default_criterion,
+                                expected_condition, format_response_interval, response_interval,
+                                validate_criterion)
 
 EXAMPLES = {
     "sampling": "Check the gap between consecutive timestamps. A 10 ms target with 10% tolerance accepts 9–11 ms.",
     "transitions": "Check the order and delay between state changes, such as Power_2 turning on 200 ms after Power_1.",
+    "trigger_response": "Check whether one channel responds within a time limit each time another channel triggers.",
     "range": "Check every reading against inclusive limits. Optionally require a reading within a narrower range.",
     "allowed": "Allow OFF, ON, and FAULT while requiring OFF and ON to appear at least once.",
 }
@@ -37,6 +42,12 @@ def initialize_rule_fields(st, rule, prefix):
             value = "\n".join(value)
         elif field.kind == "allowed_subset":
             value = [item.casefold() for item in value]
+        elif field.kind == "optional_text":
+            st.set_widget_value(prefix + "check_" + field.key, value is not None)
+            value = value or ""
+        elif field.key == "delay_tolerance":
+            st.set_widget_value(prefix + "allow_tolerance", value is not None)
+            value = value if value is not None else "0"
         elif field.kind == "optional_decimal":
             value = value or ""
         st.set_widget_value(prefix + field.key, value)
@@ -66,6 +77,8 @@ def edit_parameters(st, kind, prefix, dataset):
     fields = {field.key: field for field in RULES[kind].parameters}
     options = {}
     report_time = dataset.header.report_time if dataset.header else None
+    if kind == "trigger_response":
+        return edit_trigger_response(st, fields, prefix, dataset, report_time)
     for key, field in fields.items():
         if key in options:
             continue
@@ -101,6 +114,109 @@ def edit_parameters(st, kind, prefix, dataset):
                     options[partner] = edit_parameter(st, fields[partner], prefix, dataset.available, report_time)
         else:
             options[key] = edit_parameter(st, field, prefix, dataset.available, report_time)
+    return options
+
+
+def cached_channel_states(st, dataset, channel):
+    if channel not in dataset.available:
+        return None
+    version, cache = st.session_state.get("state_suggestions", (None, {}))
+    if version != dataset.version:
+        cache = {}
+        st.session_state["state_suggestions"] = dataset.version, cache
+    if channel not in cache:
+        result = channel_state_suggestions(dataset, channel)
+        if len(cache) >= 16:
+            cache.pop(next(iter(cache)))
+        cache[channel] = result
+    return cache[channel]
+
+
+def edit_signal_value(st, field, prefix, suggestions):
+    key = prefix + field.key
+    draft = st.session_state[key]
+    # Both widget types use the same draft, including when a starting field was hidden.
+    st.set_widget_value(key, (draft or None) if suggestions is not None else (draft or ""))
+    if suggestions is None:
+        return st.text_input(field.label, key=key)
+    return st.selectbox(
+        field.label, suggestions.values, index=None, key=key, accept_new_options=True,
+        placeholder="Select or type a value", help="Type a custom value and press Enter to use it.",
+    ) or ""
+
+
+def edit_trigger_response(st, fields, prefix, dataset, report_time):
+    def edit(key):
+        return edit_parameter(st, fields[key], prefix, dataset.available, report_time)
+
+    options = {"time": edit("time")}
+    for role, heading, conditions in (
+        ("trigger", "Trigger — Channel 1", TRIGGER_CONDITIONS),
+        ("response", "Response — Channel 2", RESPONSE_CONDITIONS),
+    ):
+        st.markdown(f"**{heading}**")
+        channel_key = f"{role}_channel"
+        condition_key = f"{role}_condition"
+        start_key = f"{role}_start"
+        with st.container(key=f"criteria-field-pair-{role}"):
+            left, right = st.columns(2)
+            with left:
+                options[channel_key] = edit(channel_key)
+            with right:
+                options[condition_key] = st.selectbox(
+                    fields[condition_key].label, list(conditions), format_func=conditions.__getitem__,
+                    key=prefix + condition_key,
+                )
+        value_area = st.container()
+        check_start = st.checkbox(
+            f"Verify {role} starting value", key=prefix + "check_" + start_key,
+            help=("Check this value on the first data row of the CSV." if role == "trigger"
+                  else "Check this value on every trigger row, at 0 ms."),
+        )
+        state_match = options[condition_key] == "eq"
+        suggestions = None
+        with value_area:
+            if state_match or check_start:
+                try:
+                    suggestions = cached_channel_states(st, dataset, options[channel_key])
+                except (ValueError, OSError):
+                    st.caption("CSV suggestions are unavailable. Enter a value manually.")
+            value_key = f"{role}_value"
+            options[value_key] = edit_signal_value(
+                st, fields[value_key], prefix, suggestions if state_match else None,
+            )
+        options[start_key] = edit_signal_value(st, fields[start_key], prefix, suggestions) if check_start else None
+        if suggestions is not None and suggestions.limited:
+            st.caption("Some CSV values are omitted from suggestions. You can still enter them manually.")
+    st.markdown("**Response timeframe**")
+    # Hidden widgets can revert to their initial values. Restore the dialog draft
+    # before rendering any timing widget, including after toggling tolerance.
+    for name in ("timing_mode", "minimum_delay", "deadline", "expected_delay", "allow_tolerance", "delay_tolerance"):
+        key = prefix + name
+        st.set_widget_value(key, st.session_state[key])
+    mode = st.segmented_control(
+        "Timing mode", list(RESPONSE_TIMING_MODES), key=prefix + "timing_mode",
+        format_func=RESPONSE_TIMING_MODES.__getitem__, required=True,
+    )
+    options["timing_mode"] = mode
+    if mode == "range":
+        with st.container(key="criteria-field-pair-response-delay"):
+            left, right = st.columns(2)
+            with left:
+                options["minimum_delay"] = edit("minimum_delay")
+            with right:
+                options["deadline"] = edit("deadline")
+    else:
+        options["expected_delay"] = edit("expected_delay")
+        tolerance_enabled = st.toggle("Allow tolerance", key=prefix + "allow_tolerance")
+        options["delay_tolerance"] = edit("delay_tolerance") if tolerance_enabled else None
+    try:
+        with localcontext(prec=DECIMAL_PRECISION):
+            interval = format_response_interval(*response_interval(options))
+    except ValueError:
+        pass  # The editor reports the validation error when applying the changes.
+    else:
+        st.caption(f"Accepted response interval · {interval}")
     return options
 
 

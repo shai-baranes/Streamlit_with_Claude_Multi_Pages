@@ -24,7 +24,7 @@ def summary(run: Verification) -> pd.DataFrame:
 
 def evidence_frame(evidence) -> pd.DataFrame:
     frame = pd.DataFrame(evidence).fillna("")
-    for column in ("Earlier row", "Data row"):
+    for column in ("Earlier row", "Trigger row", "Data row"):
         if column in frame:
             frame[column] = frame[column].map(lambda value: str(int(value)) if value != "" else "")
     return frame

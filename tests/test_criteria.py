@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 
 import pytest
+from streamlit.proto.WidgetStates_pb2 import WidgetState
 from streamlit.testing.v1 import AppTest
+from streamlit.testing.v1.element_tree import Selectbox
 
-from framework import criteria, criteria_store
+from framework import criteria, criteria_editor, criteria_store
 from framework.criteria import BLOCKED, FAIL, PASS, STARTER, Criterion, Suite, verify
 from framework.criteria_report import render_report
 from framework.criteria_store import SuiteError, SuiteStore
@@ -89,6 +91,222 @@ def test_power_missing_simultaneous_or_repeated_edges(tmp_path, transitions, fir
     result = power_result(tmp_path, transitions)
     assert result.status == FAIL
     assert result.evidence[0]["Issue"] == first_failure
+
+
+def response_rule(**options):
+    return Criterion("Timed response", "trigger_response", {
+        "time": "% Time", "trigger_channel": "Trigger", "trigger_condition": "eq",
+        "trigger_value": "ON", "response_channel": "Response", "response_condition": "eq",
+        "response_value": "READY", "deadline": "200", **options,
+    })
+
+
+def response_run(active, **options):
+    suite = Suite("custom", 1, "Responses", (response_rule(**options),))
+    return verify(active, suite, chunk_rows=2)
+
+
+@pytest.mark.parametrize(("trigger", "target", "prior", "reached"), [
+    ("eq", "on", "OFF", " On "), ("gt", "5", "5.0", "5.0001"), ("lt", "5", "5.0", "4.9999"),
+])
+@pytest.mark.parametrize(("response", "target_value", "waiting", "matched"), [
+    ("eq", "Ready", "HOLD", " READY "), ("gt", "10", "10", "10.001"), ("lt", "10", "10", "9.999"),
+])
+def test_trigger_response_condition_pairs(
+    tmp_path, trigger, target, prior, reached, response, target_value, waiting, matched,
+):
+    active = dataset(tmp_path, f"%  Time ,Trigger,Response\n"
+                     f"0,{prior},{waiting}\n0.01,{reached},{waiting}\n0.015,{reached},{matched}\n")
+    result, = response_run(active, trigger_condition=trigger, trigger_value=target,
+                           response_condition=response, response_value=target_value,
+                           deadline="5").results
+    assert result.status == PASS
+    assert "1 trigger · 1 successful response · 0 missed responses" in result.observed
+    assert "5 ms" in result.observed and "2 → 3" in result.observed
+
+
+@pytest.mark.parametrize(("deadline", "status"), [("200", PASS), ("199", FAIL)])
+def test_trigger_response_sample_exact_deadline(deadline, status):
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    # The sample events remain available even when outside the loaded projection.
+    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 20))
+    run = response_run(active, trigger_channel="Power_1", response_channel="Power_2",
+                       response_value="ON", trigger_start="OFF", response_start="OFF", deadline=deadline)
+    result, = run.results
+    assert run.rows == 1500 and result.status == status
+    if status == PASS:
+        assert "200 ms" in result.observed and "121 → 141" in result.observed
+    else:
+        assert result.violations == 1
+        evidence, = result.evidence
+        assert evidence["Issue"] == "Response too late"
+        assert evidence["Trigger row"] == 121 and evidence["Data row"] == 141
+        assert evidence["Elapsed (ms)"] == "200"
+        assert "Response too late" in render_report(run)
+
+
+def test_overlapping_triggers_and_first_row_baseline(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n"
+                     "0,1.0,NO\n0.010,0,NO\n0.02,1,NO\n0.03,0,NO\n"
+                     "0.04,1.00,NO\n0.05,1,READY\n0.06,1,READY\n")
+    result, = response_run(active, trigger_value="1.000", trigger_start="1",
+                           response_start=" no ", deadline="30").results
+    assert result.status == PASS
+    assert "2 triggers · 2 successful responses" in result.observed
+    assert "10–30 ms" in result.observed
+    result, = response_run(active, trigger_value="1", deadline="29").results
+    assert result.status == FAIL and result.violations == 1
+    assert "2 triggers · 1 successful response · 1 missed response" in result.observed
+    assert result.evidence[0]["Trigger row"] == 3
+
+
+def test_same_row_response_and_independent_start_checks(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,OFF,READY\n0.01,ON,READY\n")
+    result, = response_run(active, deadline="0").results
+    assert result.status == PASS and "0 ms" in result.observed and "2 → 2" in result.observed
+    result, = response_run(active, trigger_start="off", response_start="WAIT").results
+    assert result.status == FAIL and result.violations == 1
+    assert result.evidence == ({
+        "Issue": "Incorrect response starting value", "Data row": 2,
+        "Trigger row": 2, "Trigger time (s)": "0.01", "Elapsed (ms)": "0",
+        "Channel": "Response", "Expected": "WAIT", "Observed": "READY",
+    },)
+
+
+def test_no_trigger_no_response_and_fractional_deadline(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,ON,READY\n1,ON,READY\n")
+    result, = response_run(active).results
+    assert result.status == FAIL and result.evidence == ({"Issue": "No trigger was observed."},)
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,OFF,WAIT\n0.1,ON,WAIT\n", name="short.csv")
+    result, = response_run(active).results
+    assert result.status == FAIL and result.evidence[0]["Issue"] == "Missing response"
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,OFF,WAIT\n0.1,ON,WAIT\n"
+                     "0.1000005,ON,READY\n", name="precise.csv")
+    result, = response_run(active, deadline=".0005").results
+    assert result.status == PASS
+    result, = response_run(active, deadline=".000499999999999999999999999").results
+    assert result.status == FAIL and result.evidence[0]["Elapsed (ms)"] == "0.0005"
+
+
+@pytest.mark.parametrize(("timing", "response_time", "issue"), [
+    ({"minimum_delay": "150"}, "0.100", "Response too early"),
+    ({"minimum_delay": "150"}, "0.150", None),
+    ({"minimum_delay": "150"}, "0.200", None),
+    ({"minimum_delay": "150"}, "0.201", "Response too late"),
+    ({"timing_mode": "specific", "expected_delay": "200"}, "0.199", "Response too early"),
+    ({"timing_mode": "specific", "expected_delay": "200"}, "0.200", None),
+    ({"timing_mode": "specific", "delay_tolerance": "10.5"}, "0.1894999", "Response too early"),
+    ({"timing_mode": "specific", "delay_tolerance": "10.5"}, "0.1895", None),
+    ({"timing_mode": "specific", "delay_tolerance": "10.5"}, "0.2105", None),
+    ({"timing_mode": "specific", "delay_tolerance": "10.5"}, "0.2105001", "Response too late"),
+])
+def test_response_timeframe_first_match_and_inclusive_limits(tmp_path, timing, response_time, issue):
+    active = dataset(tmp_path, f"% Time,Trigger,Response\n-1,OFF,WAIT\n0,ON,WAIT\n"
+                     f"{response_time},ON,READY\n0.211,ON,READY\n")
+    run = response_run(active, **timing)
+    result, = run.results
+    assert result.status == (FAIL if issue else PASS)
+    assert ("Specific delay" if timing.get("timing_mode") else "Delay range") in result.expected
+    if issue:
+        example, = result.evidence
+        assert example["Issue"] == issue
+        assert example["Data row"] == 3 and example["Trigger row"] == 2
+        assert example["Elapsed (ms)"]
+        assert issue in render_report(run)
+
+
+def test_late_response_evidence_survives_expiration_and_chunk_boundary(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n-1,OFF,WAIT\n0,ON,WAIT\n"
+                     "0.201,ON,WAIT\n0.220,ON,WAIT\n0.231,ON,READY\n")
+    result, = response_run(active).results
+    assert result.status == FAIL and result.violations == 1
+    example, = result.evidence
+    assert example["Issue"] == "Response too late"
+    assert example["Data row"] == 5 and example["Elapsed (ms)"] == "231"
+
+
+def test_response_start_checks_each_trigger_and_can_still_match_earlier_trigger(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,OFF,READY\n"
+                     "0.10,ON,WAIT\n0.12,OFF,WAIT\n0.20,ON,READY\n0.30,ON,READY\n")
+    result, = response_run(active, trigger_start="OFF", response_start="WAIT").results
+    assert result.status == FAIL and result.violations == 1
+    assert "1 successful response" in result.observed
+    assert "2 → 4" in result.observed
+    example, = result.evidence
+    assert example["Issue"] == "Incorrect response starting value" and example["Trigger row"] == 4
+    assert example["Expected"] == "WAIT" and example["Observed"] == "READY"
+
+    valid = dataset(tmp_path, "% Time,Trigger,Response\n0,OFF,READY\n0.10,ON,WAIT\n0.20,ON,READY\n",
+                    name="valid.csv")
+    assert response_run(valid, response_start="WAIT").status == PASS
+
+
+def test_overlapping_triggers_can_match_and_fail_early_on_same_row(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n-1,OFF,WAIT\n0,ON,WAIT\n"
+                     "0.050,OFF,WAIT\n0.060,ON,WAIT\n0.150,ON,READY\n0.211,ON,READY\n")
+    result, = response_run(active, minimum_delay="150").results
+    assert result.status == FAIL and result.violations == 1
+    assert "1 successful response" in result.observed
+    assert result.evidence[0]["Trigger row"] == 4 and result.evidence[0]["Elapsed (ms)"] == "90"
+
+
+def test_legacy_response_criterion_loads_existing_maximum(tmp_path):
+    store = SuiteStore(tmp_path / "suites.sqlite3")
+    saved = store.save("Legacy responses", (response_rule(deadline="120.5"),))
+    with store.connect(write=True) as db:
+        payload = json.loads(db.execute("SELECT criteria FROM suites WHERE id = ?", (saved.id,)).fetchone()[0])
+        for key in ("timing_mode", "minimum_delay", "expected_delay", "delay_tolerance"):
+            del payload[0]["options"][key]
+        db.execute("UPDATE suites SET criteria = ? WHERE id = ?", (json.dumps(payload), saved.id))
+    reopened, = store.list()
+    options = reopened.criteria[0].options
+    assert (options["timing_mode"], options["minimum_delay"], options["deadline"]) == ("range", "0", "120.5")
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,OFF,WAIT\n0.10,ON,READY\n")
+    assert verify(active, reopened).status == PASS
+
+
+def test_invalid_readings_never_create_a_response_or_bridge_a_trigger(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n0,0,0\n0.01,bad,0\n"
+                     "0.02,2,0\n0.03,0,0\n0.04,2,0\nbad,2,1\n0.02,2,1\n0.05,2,\n")
+    result, = response_run(active, trigger_condition="gt", trigger_value="1", response_value="1").results
+    assert result.status == FAIL and result.violations == 5
+    assert "1 trigger · 0 successful responses · 1 missed response" in result.observed
+    assert [item["Data row"] for item in result.evidence[:-1]] == [2, 6, 7, 8]
+    assert result.evidence[-1]["Trigger row"] == 5
+
+
+def test_trigger_response_caps_evidence_and_handles_missing_columns(tmp_path):
+    active = dataset(tmp_path, "% Time,Trigger,Response\n" +
+                     "".join(f"{i},{'ON' if i % 2 else 'OFF'},WAIT\n" for i in range(60)))
+    result, = response_run(active, deadline="100000").results
+    assert result.status == FAIL and result.violations == 30
+    assert len(result.evidence) == criteria.EVIDENCE_LIMIT
+    assert result.evidence[-1]["Trigger row"] == 40
+    missing = dataset(tmp_path, "% Time,Trigger\n0,ON\n", name="missing.csv")
+    assert response_run(missing).status == BLOCKED
+    aliased = dataset(tmp_path, "%  Time ,Trigger\n0,ON\n", name="alias.csv")
+    assert response_run(aliased, response_channel="%  Time ").status == BLOCKED
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"response_channel": "Trigger"}, "two distinct channels"),
+    ({"response_channel": "% Time"}, "separate time column"),
+    ({"trigger_condition": "invalid"}, "supported trigger and response condition"),
+    ({"trigger_condition": "gt"}, "Trigger value must be a finite number"),
+    ({"response_condition": "lt"}, "Response value must be a finite number"),
+    ({"deadline": "-1"}, "Maximum delay must be a finite nonnegative number"),
+    ({"deadline": "NaN"}, "must be a finite number"),
+    ({"response_start": ""}, "Response starting value is required"),
+    ({"minimum_delay": "201"}, "Minimum delay must be less than or equal"),
+    ({"minimum_delay": "-0.001"}, "Minimum delay must be a finite nonnegative number"),
+    ({"timing_mode": "specific", "expected_delay": "-1"}, "Expected delay must be a finite nonnegative number"),
+    ({"timing_mode": "specific", "delay_tolerance": "-1"}, "Tolerance must be a finite nonnegative number"),
+    ({"timing_mode": "specific", "delay_tolerance": "201"}, "Tolerance must be less than or equal"),
+    ({"timing_mode": "invalid"}, "Choose a supported response timing mode"),
+])
+def test_validate_trigger_response(changes, message):
+    with pytest.raises(ValueError, match=message):
+        criteria.validate_criterion(response_rule(**changes))
 
 
 def test_range_allowed_values_and_bounded_report(tmp_path):
@@ -263,6 +481,186 @@ def test_shared_suite_revision_conflict(tmp_path):
 
 def widget(app, kind, label):
     return next(item for item in getattr(app, kind) if item.label == label)
+
+
+def test_channel_state_suggestions_from_full_csv(tmp_path, monkeypatch):
+    source = dataset(
+        tmp_path,
+        "% Report details\n% Time,State,Number,Blank,Mixed\n"
+        "0, OFF ,1.23,,001\n0.01,off,-2e3, ,2\n0.02,NA,0,,FAULT\n0.03,ON,4,,3\n",
+        ["% Time"],
+    )
+    suggest = criteria.channel_state_suggestions
+    assert suggest(source, "State") == criteria.StateSuggestions(("OFF", "NA", "ON"), False)
+    assert suggest(source, "Mixed") == criteria.StateSuggestions(("001", "2", "FAULT", "3"), False)
+    for column in ("Number", "Blank", "Missing"):
+        assert suggest(source, column) is None
+    monkeypatch.setattr(criteria, "MAX_PREVIEW", 2)
+    assert suggest(source, "State") == criteria.StateSuggestions(("OFF", "NA"), True)
+    assert suggest(source, "Mixed") == criteria.StateSuggestions(("001", "2"), True)
+    assert suggest(source, "Number") is None
+
+
+def test_trigger_response_suggestions_and_custom_value(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(
+        tmp_path,
+        "% Time,Seconds,Power_1,Power_2,Status\n0,0,OFF,OFF,IDLE\n"
+        "0.01,1,ON,OFF,BUSY\n0.02,2,on,ON,IDLE\n",
+        ["Seconds"], (0, 0),
+    )
+    checked = []
+    inspect = criteria_editor.channel_state_suggestions
+
+    def record(dataset, column):
+        checked.append((dataset.version, column))
+        return inspect(dataset, column)
+
+    monkeypatch.setattr(criteria_editor, "channel_state_suggestions", record)
+    # AppTest encodes selectboxes by option index. Send custom strings the same
+    # way the browser does so entries outside the list exercise the wrapper.
+    original = Selectbox._widget_state.fget
+
+    def selectbox_state(widget):
+        if widget.proto.accept_new_options and widget.value is not None:
+            return WidgetState(id=widget.id, string_value=widget.value)
+        return original(widget)
+
+    monkeypatch.setattr(Selectbox, "_widget_state", property(selectbox_state))
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("trigger_response").run()
+    assert checked == []
+    widget(app, "selectbox", "Trigger channel").select("Power_1")
+    widget(app, "selectbox", "Response channel").select("Power_2").run()
+    for role in ("Trigger", "Response"):
+        field = widget(app, "selectbox", f"{role} value")
+        assert field.options == ["OFF", "ON"] and field.value is None
+        widget(app, "checkbox", f"Verify {role.lower()} starting value").check().run()
+        field = widget(app, "selectbox", f"{role} starting value")
+        assert field.options == ["OFF", "ON"]
+        field.select("OFF").run()
+    widget(app, "selectbox", "Trigger value").select("FAULT").run()
+    widget(app, "selectbox", "Response value").select("ON").run()
+    widget(app, "selectbox", "Trigger channel").select("Status").run()
+    trigger = widget(app, "selectbox", "Trigger value")
+    assert trigger.options == ["IDLE", "BUSY"] and trigger.value == "FAULT"
+    assert widget(app, "selectbox", "Trigger starting value").value == "OFF"
+    widget(app, "selectbox", "Trigger channel").select("Seconds").run()
+    assert widget(app, "text_input", "Trigger value").value == "FAULT"
+    widget(app, "selectbox", "Trigger channel").select("Power_1").run()
+    assert widget(app, "selectbox", "Trigger value").value == "FAULT"
+    assert checked == [(source.version, name) for name in ("Power_1", "Power_2", "Status", "Seconds")]
+    widget(app, "button", "Add to suite").click().run()
+    widget(app, "button", "Save as new suite").click().run()
+    widget(app, "text_input", "Shared suite name").set_value("Custom states")
+    widget(app, "button", "Save new suite").click().run()
+    saved, = SuiteStore().list()
+    assert saved.criteria[-1].options["trigger_value"] == "FAULT"
+
+    alternate = dataset(tmp_path, "% Time,Power_1,Power_2\n0,HOLD,WAIT\n", name="alternate.csv")
+    app.session_state["dataset"] = alternate
+    app.run()
+    scope = "legacy:" + PAGE.stem + ":"
+    app.session_state[scope + "criteria_selection"] = 2
+    app.session_state[scope + "criteria_table_revision"] += 1
+    app.run()
+    widget(app, "button", "Edit selected criterion").click().run()
+    trigger = widget(app, "selectbox", "Trigger value")
+    assert trigger.options == ["HOLD"] and trigger.value == "FAULT"
+    assert widget(app, "selectbox", "Response value").options == ["WAIT"]
+    assert checked[-2:] == [(alternate.version, name) for name in ("Power_1", "Power_2")]
+    assert not app.exception
+
+    other = AppTest.from_file(str(PAGE))
+    other.session_state["dataset"] = alternate
+    other.run()
+    widget(other, "button", "Add criterion").click().run()
+    widget(other, "selectbox", "Criterion template").select("trigger_response").run()
+    widget(other, "selectbox", "Trigger channel").select("Power_1").run()
+    assert len(checked) == 7 and checked[-1] == (alternate.version, "Power_1")
+    assert widget(other, "selectbox", "Trigger value").value is None
+    assert not other.exception
+
+
+def test_trigger_response_editor_and_shared_suite_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, "% Time,Trigger,Response\n0,5,WAIT\n0.01,5.1,WAIT\n0.0155,6,READY\n")
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("trigger_response").run()
+    assert not widget(app, "checkbox", "Verify trigger starting value").value
+    assert not widget(app, "checkbox", "Verify response starting value").value
+    assert not any(item.label.endswith("starting value") for item in app.text_input)
+    widget(app, "selectbox", "Trigger channel").select("Trigger")
+    widget(app, "selectbox", "Trigger condition").select("gt")
+    widget(app, "text_input", "Trigger value").set_value("5")
+    widget(app, "selectbox", "Response channel").select("Response").run()
+    widget(app, "selectbox", "Response value").select("READY")
+    assert app.segmented_control[0].value == "range"
+    assert widget(app, "text_input", "Minimum delay (ms)").value == "0"
+    widget(app, "text_input", "Minimum delay (ms)").set_value("4")
+    widget(app, "text_input", "Maximum delay (ms)").set_value("8")
+    widget(app, "checkbox", "Verify response starting value").check().run()
+    widget(app, "selectbox", "Response starting value").select("WAIT").run()
+    app.segmented_control[0].set_value("specific").run()
+    assert not widget(app, "toggle", "Allow tolerance").value
+    assert not any(item.label.startswith("Tolerance") for item in app.text_input)
+    widget(app, "text_input", "Expected delay (ms)").set_value("5")
+    widget(app, "toggle", "Allow tolerance").set_value(True).run()
+    widget(app, "text_input", "Tolerance (± ms)").set_value("0.5").run()
+    assert any("Trigger crosses above 5" in item.value and "4.5–5.5 ms" in item.value for item in app.text)
+    app.segmented_control[0].set_value("range").run()
+    assert widget(app, "text_input", "Minimum delay (ms)").value == "4"
+    assert widget(app, "text_input", "Maximum delay (ms)").value == "8"
+    app.segmented_control[0].set_value("specific").run()
+    assert widget(app, "text_input", "Expected delay (ms)").value == "5"
+    widget(app, "toggle", "Allow tolerance").set_value(False).run()
+    assert any("5 ms exactly" in item.value for item in app.caption)
+    widget(app, "toggle", "Allow tolerance").set_value(True).run()
+    assert widget(app, "text_input", "Tolerance (± ms)").value == "0.5"
+    widget(app, "button", "Add to suite").click().run()
+    widget(app, "button", "Run verification").click().run()
+    assert app.dataframe[0].value["Result"].iloc[-1] == PASS
+    assert app.download_button
+    widget(app, "button", "Save as new suite").click().run()
+    widget(app, "text_input", "Shared suite name").set_value("Response checks")
+    widget(app, "button", "Save new suite").click().run()
+    saved, = SuiteStore().list()
+    rule = saved.criteria[-1]
+    assert rule.options["response_start"] == "WAIT" and rule.options["trigger_start"] is None
+    assert rule.options["trigger_condition"] == "gt" and rule.options["timing_mode"] == "specific"
+    assert rule.options["expected_delay"] == "5" and rule.options["delay_tolerance"] == "0.5"
+
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "selectbox", "Suite").select(saved.id).run()
+    scope = "legacy:" + PAGE.stem + ":"
+    app.session_state[scope + "criteria_selection"] = 2
+    app.session_state[scope + "criteria_table_revision"] += 1
+    app.run()
+    widget(app, "button", "Edit selected criterion").click().run()
+    assert widget(app, "checkbox", "Verify response starting value").value
+    assert widget(app, "selectbox", "Response starting value").value == "WAIT"
+    assert app.segmented_control[0].value == "specific"
+    assert widget(app, "toggle", "Allow tolerance").value
+    widget(app, "toggle", "Allow tolerance").set_value(False)
+    widget(app, "checkbox", "Verify response starting value").uncheck()
+    widget(app, "checkbox", "Enabled for verification").uncheck().run()
+    widget(app, "button", "Apply changes").click().run()
+    widget(app, "button", "Save suite").click().run()
+    widget(app, "button", "Save changes").click().run()
+    revised, = SuiteStore().list()
+    assert revised.revision == 2
+    assert revised.criteria[-1].options["response_start"] is None
+    assert revised.criteria[-1].options["delay_tolerance"] is None
+    assert not revised.criteria[-1].enabled
+    assert not app.exception
 
 
 def test_expected_range_editor_add_save_and_edit(tmp_path, monkeypatch):
