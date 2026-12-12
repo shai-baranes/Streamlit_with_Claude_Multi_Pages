@@ -24,6 +24,8 @@ if dataset is None:
 
 st.html(Path(__file__).resolve().parents[1] / "framework" / "criteria_editor.css")
 st.text(dataset.name)
+if criterion_notice := st.session_state.pop("criterion_notice", None):
+    st.toast(criterion_notice)
 
 
 def load_draft(suite):

@@ -1,0 +1,822 @@
+"""Interpret the supported Python syntax for user-defined CSV criteria."""
+
+import ast
+from bisect import bisect_left
+from dataclasses import dataclass
+from heapq import nsmallest
+from io import StringIO
+from itertools import islice, repeat
+import operator
+from string import Formatter
+import tokenize
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_string_dtype
+from pandas.api.typing import DataFrameGroupBy, SeriesGroupBy
+
+CODE_LIMIT = 4096
+MESSAGE_LIMIT = 1000
+MESSAGE_VALUE_LIMIT = 20
+MESSAGE_TEXT_LIMIT = 2000
+DEBUG_TEXT_LIMIT = 4000
+BOOLEAN_TYPES = (bool, np.bool_)
+NUMERIC_TYPES = (int, float, np.integer, np.floating)
+LITERAL_TYPES = (str, int, float, bool, type(None))
+RESULT_COLLECTION_TYPES = (np.ndarray, pd.api.extensions.ExtensionArray, pd.Index)
+VALUE_COLLECTION_TYPES = (tuple, *RESULT_COLLECTION_TYPES)
+ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+              ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
+MASK_OPERATORS = {ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor}
+SET_OPERATORS = {ast.Sub: operator.sub, **MASK_OPERATORS}
+COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
+               ast.Gt: operator.gt, ast.GtE: operator.ge}
+MEMBERSHIP_OPERATORS = {ast.In, ast.NotIn}
+REDUCTIONS = {"all", "any", "sum", "mean", "median", "min", "max", "std", "count", "nunique"}
+GROUP_REDUCTIONS = REDUCTIONS | {"size"}
+SET_METHODS = {
+    "difference": operator.sub, "union": operator.or_, "intersection": operator.and_,
+    "symmetric_difference": operator.xor, "issubset": operator.le, "issuperset": operator.ge,
+}
+SET_PREDICATES = {"issubset", "issuperset"}
+SERIES_METHODS = {
+    **{name: (0, 0) for name in REDUCTIONS | {"abs", "notna", "isna", "dropna"}},
+    "diff": (0, 1), "shift": (0, 1), "round": (0, 1), "between": (2, 2), "isin": (1, 1), "unique": (0, 0),
+}
+STRING_METHODS = {
+    "strip": (0, 0), "casefold": (0, 0), "lower": (0, 0), "upper": (0, 0),
+    "contains": (1, 1), "startswith": (1, 1), "endswith": (1, 1),
+}
+RESERVED = {"df", "pd", "len", "abs"}
+
+
+class ExpressionError(ValueError):
+    pass
+
+
+def grouped_kind(value):
+    return value.attrs.get("criterion_groups") if isinstance(value, pd.Series) else None
+
+
+def grouped_result(series, kind="values"):
+    series.attrs["criterion_groups"] = kind
+    return series
+
+
+def group_index(value):
+    if not grouped_kind(value):
+        raise ExpressionError(".index needs a grouped result.")
+    return value.index
+
+
+def group_call(groups, method):
+    if isinstance(groups, DataFrameGroupBy) and method != "size":
+        raise ExpressionError(f'Select a column before .{method}(), such as groups["Temperature"].{method}().')
+    return grouped_result(getattr(groups, method)())
+
+
+def group_sets(groups, check_budget):
+    if not isinstance(groups, SeriesGroupBy):
+        raise ExpressionError('.agg(set) needs a grouped column, such as groups["State"].agg(set).')
+    groups_read = 0
+
+    def collect(series):
+        nonlocal groups_read
+        if groups_read % 128 == 0:
+            check_budget()
+        groups_read += 1
+        return make_set(series.unique(), check_budget)
+
+    return grouped_result(groups.agg(collect), "sets")
+
+
+def set_scalar(value):
+    if isinstance(value, np.generic):
+        value = value.item()
+    if type(value) not in LITERAL_TYPES:
+        if value is pd.NA:
+            return None
+        raise ExpressionError("Set items must be text, numbers, booleans, or missing values.")
+    # NaN values can compare unequal even when they come from the same CSV column.
+    return None if pd.isna(value) else value
+
+
+def make_set(values, check_budget):
+    if isinstance(values, frozenset):
+        return values
+    if isinstance(values, pd.Series) and grouped_kind(values) != "sets":
+        values = values.unique()
+    if not isinstance(values, VALUE_COLLECTION_TYPES):
+        raise ExpressionError("set() needs a list, tuple, Series, Index, or .unique() result.")
+
+    def items():
+        for index, value in enumerate(values):
+            if index and index % 4096 == 0:
+                check_budget()
+            yield set_scalar(value)
+
+    return frozenset(items())
+
+
+def is_set_value(value):
+    return isinstance(value, frozenset) or grouped_kind(value) == "sets"
+
+
+def set_operation(function, left, right, check_budget, *, predicate=False):
+    if not is_set_value(left) or not is_set_value(right):
+        raise ExpressionError("Set operations need two sets or grouped sets.")
+    if isinstance(left, frozenset) and isinstance(right, frozenset):
+        return function(left, right)
+
+    if isinstance(left, pd.Series) and isinstance(right, pd.Series) and not left.index.equals(right.index):
+        raise ExpressionError("Grouped sets must have the same group keys in the same order.")
+    groups = left if isinstance(left, pd.Series) else right
+
+    def results():
+        left_values = iter(left) if isinstance(left, pd.Series) else repeat(left)
+        right_values = iter(right) if isinstance(right, pd.Series) else repeat(right)
+        unchecked_items = 0
+        for position, (a, b) in enumerate(zip(left_values, right_values)):
+            unchecked_items += len(a) + len(b)
+            # Check large allocations individually even when there are few groups.
+            if position % 128 == 0 or unchecked_items >= 4096:
+                check_budget()
+                unchecked_items = 0
+            yield function(a, b)
+
+    values = np.fromiter(results(), dtype=bool if predicate else object, count=len(groups))
+    return grouped_result(pd.Series(values, index=groups.index), "values" if predicate else "sets")
+
+
+def set_method(method, left, args, check_budget):
+    if isinstance(left, pd.Index) and method == "difference":
+        if len(args) != 1:
+            raise ExpressionError("Index.difference() takes one argument.")
+        return index_difference(left, args[0])
+    if not is_set_value(left):
+        raise ExpressionError(f".{method}() needs a set or grouped sets.")
+    for right in args:
+        if not is_set_value(right):
+            right = make_set(right, check_budget)
+        left = set_operation(SET_METHODS[method], left, right, check_budget, predicate=method in SET_PREDICATES)
+    return left
+
+
+def boolean(value):
+    if not isinstance(value, BOOLEAN_TYPES):
+        raise ExpressionError("Expected one True or False value. Reduce a Series with .all() or .any().")
+    return bool(value)
+
+
+def numeric(value):
+    if isinstance(value, pd.Series):
+        return is_numeric_dtype(value.dtype) and not is_bool_dtype(value.dtype)
+    return isinstance(value, NUMERIC_TYPES) and not isinstance(value, BOOLEAN_TYPES)
+
+
+def bounded_number(value):
+    if type(value) is int and value.bit_length() > 63:
+        raise ExpressionError("Integer is outside the supported 63-bit magnitude.")
+    return value
+
+
+def arithmetic(op, left, right):
+    if not numeric(left) or not numeric(right):
+        raise ExpressionError("Arithmetic needs numeric inputs. Use pd.to_numeric(...) to convert text.")
+    return bounded_number(op(left, right))
+
+
+def is_mask(value):
+    return isinstance(value, pd.Series) and is_bool_dtype(value.dtype)
+
+
+def mask_operator(op, left, right):
+    if not all(is_mask(value) or isinstance(value, BOOLEAN_TYPES) for value in (left, right)):
+        raise ExpressionError("Use boolean values or masks with &, | and ^.")
+    return op(left, right)
+
+
+def binary(op, left, right, check_budget):
+    if op in SET_OPERATORS and (is_set_value(left) or is_set_value(right)):
+        return set_operation(SET_OPERATORS[op], left, right, check_budget)
+    if op in ARITHMETIC:
+        return arithmetic(ARITHMETIC[op], left, right)
+    return mask_operator(MASK_OPERATORS[op], left, right)
+
+
+def signed(op, value):
+    if not numeric(value):
+        raise ExpressionError("A numeric input is required.")
+    return bounded_number(op(value))
+
+
+def invert(value):
+    if is_mask(value):
+        return ~value
+    return not boolean(value)
+
+
+def index_value(value):
+    if isinstance(value, (int, np.integer)) and not isinstance(value, BOOLEAN_TYPES):
+        return int(value)
+    raise ExpressionError("A row position must be an integer.")
+
+
+def select_rows(values, rows, positional):
+    if not positional and isinstance(values, VALUE_COLLECTION_TYPES):
+        return values[index_value(rows)]
+    if not isinstance(values, pd.Series):
+        raise ExpressionError("Select rows from a column or Series.")
+    if positional:
+        if isinstance(rows, slice) and rows.step == 0:
+            raise ExpressionError("A slice step cannot be zero.")
+        return values.iloc[rows if isinstance(rows, slice) else index_value(rows)]
+    if not is_mask(rows):
+        raise ExpressionError("Use a boolean Series to filter rows, or .iloc[...] for positions.")
+    return values.loc[rows]
+
+
+def compare(op, left, right, check_budget):
+    if op in MEMBERSHIP_OPERATORS:
+        if isinstance(right, frozenset):
+            present = set_scalar(left) in right
+            return present if op is ast.In else not present
+        group_key = isinstance(right, pd.MultiIndex) and isinstance(left, tuple)
+        if not (left is None or np.isscalar(left) or group_key) or not isinstance(right, VALUE_COLLECTION_TYPES):
+            raise ExpressionError("Check whether a scalar is in a list, tuple, Index, or .unique() result.")
+        present = left in right
+        return present if op is ast.In else not present
+    if is_set_value(left) or is_set_value(right):
+        if (op in {ast.Eq, ast.NotEq} and not isinstance(left, pd.Series) and not isinstance(right, pd.Series)
+                and not (is_set_value(left) and is_set_value(right))):
+            return op is ast.NotEq
+        return set_operation(COMPARISONS[op], left, right, check_budget, predicate=True)
+    if op in {ast.Eq, ast.NotEq} and isinstance(left, tuple) and isinstance(right, tuple):
+        return COMPARISONS[op](left, right)
+    if isinstance(left, VALUE_COLLECTION_TYPES) or isinstance(right, VALUE_COLLECTION_TYPES):
+        raise ExpressionError("Use a membership check, len(), or .isin(...) with a collection of values.")
+    return COMPARISONS[op](left, right)
+
+
+def check_comparisons(operations, expressions, context):
+    left = expressions[0](context)
+    for index, (op, expression) in enumerate(zip(operations, expressions[1:], strict=True)):
+        right = expression(context)
+        result = compare(op, left, right, context.check_budget)
+        if index == len(operations) - 1 or not boolean(result):
+            return result
+        left = right
+
+
+def check_booleans(is_and, expressions, context):
+    for expression in expressions:
+        value = boolean(expression(context))
+        if value != is_and:
+            return value
+    return is_and
+
+
+def series_call(series, method, args):
+    if isinstance(series, (DataFrameGroupBy, SeriesGroupBy)) and method in GROUP_REDUCTIONS:
+        return group_call(series, method)
+    if method == "size":
+        raise ExpressionError(".size() needs a GroupBy result. Use len(series) to count rows in a Series.")
+    if not isinstance(series, pd.Series):
+        raise ExpressionError(f".{method}() needs a Series.")
+    if method in {"mean", "median", "std", "abs", "diff", "round"} and not numeric(series):
+        raise ExpressionError(f".{method}() needs a numeric Series.")
+    if method in {"sum", "all", "any"} and not (is_mask(series) or method == "sum" and numeric(series)):
+        raise ExpressionError(f".{method}() needs {'numeric or boolean' if method == 'sum' else 'boolean'} values.")
+    if method in {"diff", "shift", "round"} and args:
+        value = index_value(args[0])
+        if method == "round" and not -15 <= value <= 15:
+            raise ExpressionError(".round() supports decimal places from −15 through 15.")
+        if method in {"diff", "shift"} and abs(value) > 2**31 - 1:
+            raise ExpressionError("The row offset is too large.")
+        args = [value]
+    if method == "isin" and not isinstance(args[0], VALUE_COLLECTION_TYPES + (frozenset,)):
+        raise ExpressionError(".isin() needs a list, tuple, set, Index, or .unique() result.")
+    if method == "between" and any(not np.isscalar(value) for value in args):
+        raise ExpressionError(".between() needs two scalar endpoints.")
+    return getattr(series, method)(*args)
+
+
+def string_call(series, method, args):
+    if not isinstance(series, pd.Series) or not is_string_dtype(series.dtype):
+        raise ExpressionError(f".str.{method}() needs a text Series.")
+    if args and (not isinstance(args[0], str) or len(args[0]) > 256):
+        raise ExpressionError("Enter search text with at most 256 characters.")
+    if method == "contains":
+        return series.str.contains(args[0], regex=False, na=False)
+    if method in {"startswith", "endswith"}:
+        return getattr(series.str, method)(args[0], na=False)
+    return getattr(series.str, method)()
+
+
+def make_index(values):
+    if not isinstance(values, VALUE_COLLECTION_TYPES):
+        raise ExpressionError("pd.Index() needs a list, tuple, Index, or .unique() result.")
+    return pd.Index(values)
+
+
+def index_difference(values, other):
+    if not isinstance(values, pd.Index):
+        raise ExpressionError(".difference() needs a pandas Index. Use pd.Index(...) first.")
+    if not isinstance(other, VALUE_COLLECTION_TYPES):
+        raise ExpressionError(".difference() needs a list, tuple, Index, or .unique() result.")
+    return values.difference(other, sort=False)
+
+
+def to_numeric(value, errors):
+    if not isinstance(value, (pd.Series, str, *NUMERIC_TYPES)):
+        raise ExpressionError("pd.to_numeric() needs a Series or a scalar.")
+    return pd.to_numeric(value, errors=errors)
+
+
+def parse_code(source, mode, label):
+    if len(source) > CODE_LIMIT:
+        raise ExpressionError(f"{label} supports up to {CODE_LIMIT:,} characters.")
+    try:
+        # Bound parser work before constructing an AST. No Python bytecode is generated.
+        for count, _ in enumerate(tokenize.generate_tokens(StringIO(source).readline), 1):
+            if count > 384:
+                raise ExpressionError(f"{label} has too many tokens. Simplify the code.")
+        return ast.parse(source, mode=mode)
+    except SyntaxError as error:
+        raise ExpressionError(f"{label}, line {error.lineno or 1} · {error.msg}.") from None
+    except tokenize.TokenError as error:
+        message, (line, _) = error.args
+        raise ExpressionError(f"{label}, line {line} · {message}.") from None
+    except RecursionError:
+        raise ExpressionError(f"{label} is nested too deeply.") from None
+
+
+def debug_print(statement):
+    match statement:
+        case ast.Expr(value=ast.Call(func=ast.Name(id="print")) as call):
+            return call
+        case _:
+            return None
+
+
+def strip_debug_prints(source):
+    """Remove only top-level print statements, preserving surrounding source text."""
+    prints = [statement for statement in parse_code(source, "exec", "Preparation code").body
+              if debug_print(statement) is not None]
+    if not prints:
+        return source
+
+    source_lines = StringIO(source, newline="").readlines()
+    offsets = [0]
+    for line in source_lines:
+        offsets.append(offsets[-1] + len(line))
+
+    def ast_offset(line, byte_column):
+        # AST columns use UTF-8 byte positions. Token and source offsets count characters.
+        prefix = source_lines[line - 1].encode()[:byte_column].decode()
+        return offsets[line - 1] + len(prefix)
+
+    tokens = [token for token in tokenize.generate_tokens(StringIO(source, newline=None).readline)
+              if token.type != tokenize.ENDMARKER]
+    positions = [offsets[token.start[0] - 1] + token.start[1] for token in tokens]
+    for statement in reversed(prints):
+        start = ast_offset(statement.lineno, statement.col_offset)
+        end = ast_offset(statement.end_lineno, statement.end_col_offset)
+        following = bisect_left(positions, end)
+        if following < len(tokens) and tokens[following].string == ";":
+            end = positions[following + 1]
+        source = source[:start] + source[end:]
+    return source
+
+
+def value_label(value, quote=True):
+    if isinstance(value, tuple):
+        return "(" + ", ".join(value_label(item) for item in value) + ")"
+    if pd.isna(value):
+        return "<missing>"
+    if isinstance(value, str):
+        value = value if len(value) <= 40 else value[:39] + "…"
+        return repr(value) if quote or not value.isprintable() else value
+    return str(value)
+
+
+def format_preview(labels, count, start="[", end="]", *, budget=750):
+    """Bound the display without materializing the entire collection."""
+    preview = []
+    for label in labels:
+        budget -= len(label) + 2
+        if budget < 0:
+            break
+        preview.append(label)
+    if omitted := count - len(preview):
+        preview.append(f"… (+{omitted:,} more)")
+    return start + ", ".join(preview) + end
+
+
+def format_value_collection(values):
+    labels = (value_label(values[index]) for index in range(min(len(values), MESSAGE_VALUE_LIMIT)))
+    return format_preview(labels, len(values))
+
+
+def format_set(values, check_budget, *, budget=750):
+    if not values:
+        return "set()"
+
+    def items():
+        for index, value in enumerate(values):
+            if index and index % 4096 == 0:
+                check_budget()
+            yield value
+
+    # Select a deterministic preview with bounded extra memory even for large sets.
+    sample = nsmallest(MESSAGE_VALUE_LIMIT, items(), key=lambda value: (type(value).__name__, value))
+    return format_preview(map(value_label, sample), len(values), "{", "}", budget=budget)
+
+
+def format_grouped(series, check_budget):
+    sets = grouped_kind(series) == "sets"
+    labels = []
+    remaining = 750
+    count = 0
+    for index, (key, value) in enumerate(series.items()):
+        if index % 128 == 0:
+            check_budget()
+        if sets and not value:
+            continue
+        count += 1
+        if len(labels) >= MESSAGE_VALUE_LIMIT or remaining <= 0:
+            if not sets:
+                count = len(series)
+                break
+            continue
+        # Keep an oversized set from consuming the entire preview for other groups.
+        label = format_set(value, check_budget, budget=280) if sets else value_label(value)
+        entry = f"{value_label(key, quote=False)} = {label}"
+        remaining -= len(entry) + 2
+        if remaining >= 0:
+            labels.append(entry)
+        elif not sets:
+            count = len(series)
+            break
+    if omitted := count - len(labels):
+        labels.append(f"… (+{omitted:,} more)")
+    return ", ".join(labels) if labels else "[]"
+
+
+def debug_item(value):
+    if isinstance(value, frozenset):
+        # Sampling keeps debug work bounded even when the full set is large.
+        sample = sorted(map(value_label, islice(value, MESSAGE_VALUE_LIMIT)))
+        return format_preview(sample, len(value), "{", "}", budget=280) if value else "set()"
+    return value_label(value)
+
+
+def debug_value(value, *, annotated=True):
+    kind = type(value).__name__
+    if isinstance(value, (DataFrameGroupBy, SeriesGroupBy)):
+        return f"{kind} · Use a grouped reduction or .size() to view results."
+    if isinstance(value, str) and not annotated:
+        label = value if len(value) <= 160 else value[:159] + "…"
+        return label if not label or label.isprintable() else repr(label)
+    if isinstance(value, pd.Series):
+        groups = grouped_kind(value)
+        labels = (
+            f"{value_label(key, quote=False)} = {debug_item(item)}"
+            for key, item in islice(value.items(), MESSAGE_VALUE_LIMIT)
+        )
+        preview = format_preview(labels, len(value))
+        unit = "group" if groups else "row"
+        return f"{preview} ({kind} · {len(value):,} {unit}{'s' if len(value) != 1 else ''})"
+    if isinstance(value, frozenset):
+        return f"{debug_item(value)} (set · {len(value):,} values)"
+    if isinstance(value, VALUE_COLLECTION_TYPES):
+        labels = (debug_item(value[index]) for index in range(min(len(value), MESSAGE_VALUE_LIMIT)))
+        preview = format_preview(labels, len(value))
+        return f"{preview} ({kind} · {len(value):,} values)"
+    label = value_label(value, quote=annotated)
+    return f"{label} ({kind})" if annotated else label
+
+
+@dataclass
+class Evaluation:
+    frame: pd.DataFrame
+    names: dict
+    check_budget: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class PreparationPreview:
+    output: str = ""
+    error: str | None = None
+
+
+def execute_preparation(steps, context, debug_lines):
+    for name, expression in steps:
+        if name is not None:
+            context.names[name] = expression(context)
+        elif debug_lines is not None:
+            debug_lines.append(expression(context))
+
+
+def format_debug_output(lines):
+    output = "\n".join(lines)
+    if len(output) > DEBUG_TEXT_LIMIT:
+        output = output[:DEBUG_TEXT_LIMIT] + "\n… (debug output truncated)"
+    return output
+
+
+def preview_preparation(steps, frame, check_budget):
+    context = Evaluation(frame, {}, check_budget)
+    lines = []
+    error = None
+    try:
+        execute_preparation(steps, context, lines)
+    except ExpressionError as failure:
+        error = str(failure)
+    if not any(name is None for name, _ in steps):
+        lines = [f"{name} = {debug_value(value)}" for name, value in context.names.items()]
+    return PreparationPreview(format_debug_output(lines), error)
+
+
+@dataclass(frozen=True)
+class Program:
+    columns: tuple[str, ...]
+    assignments: tuple
+    assertion: Callable
+    message: tuple
+
+    def evaluate(self, frame, check_budget, *, debug_lines=None):
+        context = Evaluation(frame, {}, check_budget)
+        execute_preparation(self.assignments, context, debug_lines)
+        if self.assertion(context):
+            return True, "The boolean expression returned True."
+        parts = []
+        for text, field in self.message:
+            parts.append(text)
+            if field is not None:
+                value = context.names[field]
+                if grouped_kind(value):
+                    parts.append(format_grouped(value, check_budget))
+                elif isinstance(value, frozenset):
+                    parts.append(format_set(value, check_budget))
+                elif isinstance(value, RESULT_COLLECTION_TYPES):
+                    parts.append(format_value_collection(value))
+                elif value is None or value is pd.NA or np.isscalar(value):
+                    parts.append(str(value)[:160])
+                else:
+                    raise ExpressionError(
+                        f"Failure message · {{{field}}} must refer to a scalar value, set, grouped result, "
+                        "Index, or .unique() result."
+                    )
+        message = "".join(parts)
+        return False, message if len(message) <= MESSAGE_TEXT_LIMIT else message[:MESSAGE_TEXT_LIMIT - 1] + "…"
+
+
+class Interpreter:
+    """Translate explicitly supported AST nodes into app-owned operations."""
+
+    def __init__(self):
+        self.columns = {}
+        self.names = set()
+        self.frame_groups = set()
+        self.label = "Preparation code"
+
+    def error(self, node, message):
+        return ExpressionError(f"{self.label}, line {node.lineno} · {message}")
+
+    def action(self, node, run):
+        label, line = self.label, node.lineno
+
+        def execute(context):
+            try:
+                context.check_budget()
+                result = run(context)
+                context.check_budget()
+                return result
+            except ExpressionError as error:
+                if getattr(error, "located", False):
+                    raise
+                located = ExpressionError(f"{label}, line {line} · {error}")
+                located.located = True
+                raise located from None
+            except (ArithmeticError, IndexError, KeyError, TypeError, ValueError) as error:
+                # Bound diagnostic strings and keep implementation tracebacks out of results.
+                located = ExpressionError(f"{label}, line {line} · {str(error)[:220]}")
+                located.located = True
+                raise located from None
+
+        return execute
+
+    def read_column(self, node):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            raise self.error(node, 'Use a quoted CSV column name, such as df["Power_1"].')
+        self.columns[node.value] = None
+        return node.value
+
+    def is_frame_group(self, node):
+        match node:
+            case ast.Name(id=name):
+                return name in self.frame_groups
+            case ast.Call(func=ast.Attribute(value=ast.Name(id="df"), attr="groupby")):
+                return True
+            case _:
+                return False
+
+    def groupby(self, node):
+        if len(node.args) != 1:
+            raise self.error(node, 'Use df.groupby("Column") or df.groupby(["First", "Second"]).')
+        by = node.args[0]
+        if isinstance(by, (ast.List, ast.Tuple)):
+            keys = [self.read_column(column) for column in by.elts]
+            if not keys or len(set(keys)) != len(keys):
+                raise self.error(node, "Provide one or more distinct grouping columns.")
+        else:
+            keys = self.read_column(by)
+        options = {}
+        for keyword in node.keywords:
+            if (keyword.arg not in {"sort", "dropna"} or keyword.arg in options
+                    or not isinstance(keyword.value, ast.Constant) or type(keyword.value.value) is not bool):
+                raise self.error(node, "Use only sort=True or False and dropna=True or False with df.groupby().")
+            options[keyword.arg] = keyword.value.value
+        return self.action(node, lambda ctx: ctx.frame.groupby(keys, **options))
+
+    def expression(self, node):
+        match node:
+            case ast.Constant(value=value) if type(value) in LITERAL_TYPES:
+                if type(value) is int:
+                    try:
+                        bounded_number(value)
+                    except ExpressionError as error:
+                        raise self.error(node, str(error)) from None
+                return lambda _: value
+            case ast.Name(id=name) if name in self.names:
+                return lambda ctx: ctx.names[name]
+            case ast.Name(id=name):
+                raise self.error(node, f"Unknown name {name!r}. Assign it in preparation code first.")
+            case ast.List(elts=items) | ast.Tuple(elts=items):
+                if any(not isinstance(item, ast.Constant) and not (
+                        isinstance(item, ast.UnaryOp) and isinstance(item.op, (ast.UAdd, ast.USub))
+                        and isinstance(item.operand, ast.Constant) and type(item.operand.value) in (int, float)
+                ) for item in items):
+                    raise self.error(node, "Lists and tuples may only contain literal values.")
+                values = [self.expression(item) for item in items]
+                return lambda ctx: tuple(value(ctx) for value in values)
+            case ast.Set(elts=items):
+                values = [self.expression(item) for item in items]
+                return self.action(node, lambda ctx: make_set(tuple(value(ctx) for value in values), ctx.check_budget))
+            case ast.Subscript(value=ast.Name(id="df"), slice=column):
+                name = self.read_column(column)
+                return lambda ctx: ctx.frame[name]
+            case ast.Subscript(value=ast.Attribute(value=ast.Name(id="df"), attr="loc"),
+                               slice=ast.Tuple(elts=[mask, column])):
+                name = self.read_column(column)
+                rows = self.expression(mask)
+                return self.action(node, lambda ctx: select_rows(ctx.frame[name], rows(ctx), False))
+            case ast.Subscript(value=target, slice=column) if self.is_frame_group(target):
+                groups, name = self.expression(target), self.read_column(column)
+                return self.action(node, lambda ctx: groups(ctx)[name])
+            case ast.Subscript(value=target, slice=selection):
+                positional = isinstance(target, ast.Attribute) and target.attr == "iloc"
+                values = self.expression(target.value if positional else target)
+                rows = self.index_expression(selection) if positional else self.expression(selection)
+                return self.action(node, lambda ctx: select_rows(values(ctx), rows(ctx), positional))
+            case ast.Attribute(value=target, attr="index"):
+                values = self.expression(target)
+                return self.action(node, lambda ctx: group_index(values(ctx)))
+            case ast.BinOp(left=left, op=op, right=right) if type(op) in ARITHMETIC | MASK_OPERATORS:
+                a, b = self.expression(left), self.expression(right)
+                return self.action(node, lambda ctx: binary(type(op), a(ctx), b(ctx), ctx.check_budget))
+            case ast.UnaryOp(op=op, operand=operand):
+                value = self.expression(operand)
+                if isinstance(op, ast.Not):
+                    return self.action(node, lambda ctx: not boolean(value(ctx)))
+                if isinstance(op, ast.Invert):
+                    return self.action(node, lambda ctx: invert(value(ctx)))
+                if isinstance(op, (ast.UAdd, ast.USub)):
+                    function = operator.pos if isinstance(op, ast.UAdd) else operator.neg
+                    return self.action(node, lambda ctx: signed(function, value(ctx)))
+            case ast.BoolOp(op=op, values=values):
+                expressions = [self.expression(value) for value in values]
+                return self.action(node, lambda ctx: check_booleans(isinstance(op, ast.And), expressions, ctx))
+            case ast.Compare(left=left, ops=ops, comparators=right) if all(
+                type(op) in COMPARISONS or type(op) in MEMBERSHIP_OPERATORS for op in ops
+            ):
+                expressions = [self.expression(value) for value in [left, *right]]
+                operations = [type(op) for op in ops]
+                return self.action(node, lambda ctx: check_comparisons(operations, expressions, ctx))
+            case ast.Call():
+                return self.call(node)
+        raise self.error(node, f"Unsupported syntax ({type(node).__name__}).")
+
+    def index_expression(self, node):
+        if not isinstance(node, ast.Slice):
+            return self.expression(node)
+        bounds = [self.expression(value) if value is not None else None
+                  for value in (node.lower, node.upper, node.step)]
+        return lambda ctx: slice(*(index_value(bound(ctx)) if bound is not None else None for bound in bounds))
+
+    def call(self, node):
+        function = node.func
+        match function:
+            case ast.Attribute(value=ast.Name(id="df"), attr="groupby"):
+                return self.groupby(node)
+            case ast.Attribute(value=target, attr="agg"):
+                if (node.keywords or len(node.args) != 1 or not isinstance(node.args[0], ast.Name)
+                        or node.args[0].id != "set" or "set" in self.names):
+                    raise self.error(node, "Use .agg(set) to collect distinct values in each group.")
+                receiver = self.expression(target)
+                return self.action(node, lambda ctx: group_sets(receiver(ctx), ctx.check_budget))
+        if (isinstance(function, ast.Name) and function.id == "len" and not node.keywords
+                and len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id == "df"):
+            return lambda ctx: len(ctx.frame)
+        args = [self.expression(argument) for argument in node.args]
+        if isinstance(function, ast.Name) and function.id == "set" and "set" not in self.names:
+            if len(args) > 1 or node.keywords:
+                raise self.error(node, "set() takes zero or one positional argument.")
+            return self.action(node, lambda ctx: make_set(args[0](ctx) if args else (), ctx.check_budget))
+        if isinstance(function, ast.Name) and len(node.args) == 1 and not node.keywords:
+            if function.id == "len":
+                return self.action(node, lambda ctx: len(args[0](ctx)))
+            if function.id == "abs":
+                return self.action(node, lambda ctx: signed(abs, args[0](ctx)))
+        if not isinstance(function, ast.Attribute):
+            raise self.error(node, "Unsupported function. Use one of the functions listed in the editor.")
+        target, method = function.value, function.attr
+        if isinstance(target, ast.Name) and target.id == "pd" and method == "Index":
+            if len(args) != 1 or node.keywords:
+                raise self.error(node, "pd.Index() takes one positional argument.")
+            return self.action(node, lambda ctx: make_index(args[0](ctx)))
+        if method in SET_METHODS:
+            if node.keywords or (method in SET_PREDICATES | {"symmetric_difference"} and len(args) != 1):
+                raise self.error(node, f".{method}() requires positional set operands.")
+            receiver = self.expression(target)
+            return self.action(
+                node, lambda ctx: set_method(method, receiver(ctx), [argument(ctx) for argument in args], ctx.check_budget)
+            )
+        if isinstance(target, ast.Name) and target.id == "pd" and method == "to_numeric":
+            errors = "raise"
+            if node.keywords:
+                match node.keywords:
+                    case [ast.keyword(arg="errors", value=ast.Constant(value="coerce" | "raise" as choice))]:
+                        errors = choice
+                    case _:
+                        raise self.error(node, 'Use errors="coerce" or errors="raise" with pd.to_numeric().')
+            if len(args) != 1:
+                raise self.error(node, "pd.to_numeric() takes one input.")
+            return self.action(node, lambda ctx: to_numeric(args[0](ctx), errors))
+        string = isinstance(target, ast.Attribute) and target.attr == "str"
+        methods = STRING_METHODS if string else {**SERIES_METHODS, "size": (0, 0)}
+        if method not in methods:
+            raise self.error(node, f".{method}() is unsupported. See the editor's supported operations.")
+        minimum, maximum = methods[method]
+        if node.keywords or not minimum <= len(args) <= maximum:
+            raise self.error(node, f".{method}() takes {minimum}–{maximum} positional arguments.")
+        receiver = self.expression(target.value if string else target)
+        apply = string_call if string else series_call
+        return self.action(node, lambda ctx: apply(receiver(ctx), method, [argument(ctx) for argument in args]))
+
+    def compile_preparation(self, preparation, *, debug=False):
+        steps = []
+        for statement in parse_code(preparation, "exec", self.label).body:
+            call = debug_print(statement) if debug else None
+            if call is not None:
+                if call.keywords:
+                    raise self.error(call, "Debug print() accepts positional arguments only.")
+                args = tuple(self.expression(argument) for argument in call.args)
+                steps.append((None, self.action(
+                    call, lambda ctx, args=args: " ".join(debug_value(arg(ctx), annotated=False) for arg in args)
+                )))
+                continue
+            match statement:
+                case ast.Assign(targets=[ast.Name(id=name)], value=value) if name not in RESERVED and not name.startswith("_"):
+                    steps.append((name, self.expression(value)))
+                    self.names.add(name)
+                    if self.is_frame_group(value):
+                        self.frame_groups.add(name)
+                    else:
+                        self.frame_groups.discard(name)
+                case _:
+                    raise self.error(statement, "Use simple variable assignments such as reading = df[\"Column\"].")
+        return tuple(steps)
+
+    def compile(self, preparation, expression, failure_message, *, debug=False):
+        assignments = self.compile_preparation(preparation, debug=debug)
+        self.label = "Boolean expression"
+        node = parse_code(expression, "eval", self.label).body
+        assertion = self.expression(node)
+        message = self.parse_message(failure_message)
+        return Program(tuple(self.columns), assignments,
+                       self.action(node, lambda ctx: boolean(assertion(ctx))), message)
+
+    def parse_message(self, message):
+        if len(message) > MESSAGE_LIMIT:
+            raise ExpressionError(f"Failure message supports up to {MESSAGE_LIMIT:,} characters.")
+        try:
+            parts = tuple(Formatter().parse(message))
+        except ValueError:
+            raise ExpressionError("Use {variable_name} for a value and double braces for literal braces.") from None
+        for _, name, spec, conversion in parts:
+            if name is not None and (name not in self.names or spec or conversion is not None):
+                raise ExpressionError("Failure message placeholders must be simple names from preparation code.")
+        return tuple((text, name) for text, name, _, _ in parts)

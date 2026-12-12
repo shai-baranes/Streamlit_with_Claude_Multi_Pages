@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 
 import pytest
 from streamlit.proto.WidgetStates_pb2 import WidgetState
@@ -10,6 +11,7 @@ from streamlit.testing.v1.element_tree import Selectbox
 
 from framework import criteria, criteria_editor, criteria_store
 from framework.criteria import BLOCKED, FAIL, PASS, STARTER, Criterion, Suite, verify
+from framework.criteria_expression import strip_debug_prints
 from framework.criteria_report import render_report
 from framework.criteria_store import SuiteError, SuiteStore
 from framework.data import load_dataset
@@ -804,4 +806,453 @@ def test_add_template_preview_and_confirm_removal(tmp_path, monkeypatch):
     widget(app, "button", "Remove criterion").click().run()
     widget(app, "button", "Confirm removal").click().run()
     assert app.dataframe[0].value["Criterion"].tolist() == ["100 Hz sampling", "Power-on sequence"]
+    assert not app.exception
+
+
+def custom_rule(expression, *, preparation="", message="Custom check failed.", name="User-defined check"):
+    return Criterion(name, "custom", {
+        "preparation": preparation, "expression": expression, "failure_message": message,
+    })
+
+
+def test_custom_criterion_across_chunks_and_projection(tmp_path):
+    active = dataset(
+        tmp_path,
+        "% Report details\n% Time,Seconds,Power_1,Note\n0,0,OFF,001\n0.01,1, off ,002\n"
+        "0.04,2,ON,NA\n0.05,3,ON,\n",
+        ["Seconds"], (0, 1),
+    )
+    rule = custom_rule(
+        "len(dt_ms) > 0 and invalid == 0",
+        preparation=('dt_ms = (df["% Time"].diff().iloc[1:] * 1000).round(3)\n'
+                     'invalid = (~dt_ms.between(9, 11)).sum()\nmaximum = dt_ms.max()'),
+        message="Found {invalid} invalid intervals.\nMaximum interval was {maximum} ms.",
+    )
+    power = custom_rule(
+        "len(df) == 4 and off_rows.isin(['001', '002']).all() and df['Note'].isna().sum() == 1",
+        preparation=('off = df["Power_1"].str.strip().str.casefold() == "off"\n'
+                     'off_rows = df.loc[off, "Note"]'),
+        name="Power states",
+    )
+    run = verify(active, replace(STARTER, criteria=(rule, power)), chunk_rows=2)
+    timing, states = run.results
+    assert len(active.frame) == 2 and run.rows == 4
+    assert timing.status == FAIL and timing.violations == 1
+    assert timing.observed == "Found 1 invalid intervals.\nMaximum interval was 30.0 ms."
+    assert timing.evidence == ({"Issue": timing.observed},)
+    assert states.status == PASS
+    html = render_report(run)
+    assert "30.0 ms." in html and "dt_ms.max()" in html
+
+
+@pytest.mark.parametrize(("readings", "first", "second", "absent", "preview"), [
+    (("OFF", "ON"), '"OFF"', '"ON"', '"FAULT"', "['OFF', <missing>, 'ON']"),
+    (("10", "20"), "10", "20", "30", "[10.0, <missing>, 20.0]"),
+])
+def test_custom_unique_values(tmp_path, readings, first, second, absent, preview):
+    a, b = readings
+    active = dataset(tmp_path, f"% Time,Channel\n0,{a}\n0.01,\n0.02,{a}\n0.03,{b}\n", ["% Time"])
+    rule = custom_rule(
+        f"count == 3 and len(states) == 2 and states[0] == {first} and "
+        f"{second} in states and {absent} not in states and present.all()",
+        preparation=('raw = df["Channel"].unique()\n'
+                     'count = len(raw)\n'
+                     'samples = df["Channel"].dropna()\n'
+                     'states = samples.unique()\n'
+                     'present = samples.isin(states)'),
+    )
+    suite = replace(STARTER, criteria=(rule,))
+    run = verify(active, suite, chunk_rows=2)
+    assert run.status == PASS and run.rows == 4
+
+    non_boolean = replace(rule, options={**rule.options, "expression": 'df["Channel"].unique()'})
+    result, = verify(active, replace(suite, criteria=(non_boolean,))).results
+    assert result.status == BLOCKED
+    assert "Expected one True or False value" in result.observed
+
+    failure = replace(rule, options={**rule.options, "expression": "False",
+                                     "failure_message": "Found these {count} states: {raw}"})
+    run = verify(active, replace(suite, criteria=(failure,)), chunk_rows=2)
+    result, = run.results
+    assert result.status == FAIL and result.violations == 1
+    assert result.observed == f"Found these 3 states: {preview}"
+    assert result.evidence == ({"Issue": result.observed},)
+    assert "&lt;missing&gt;" in render_report(run)
+
+
+def test_custom_failure_message_limits_unique_preview(tmp_path):
+    readings = ["A" * 200, *(f"state-{index}" for index in range(99))]
+    active = dataset(tmp_path, "% Time,Channel\n" + "\n".join(
+        f"{index},{reading}" for index, reading in enumerate(readings)
+    ))
+    rule = custom_rule("False", preparation='states = df["Channel"].unique()', message="States: {states}")
+    result, = verify(active, replace(STARTER, criteria=(rule,)), chunk_rows=13).results
+    assert result.status == FAIL
+    assert "A" * 39 + "…" in result.observed and "A" * 40 not in result.observed
+    assert "'state-18', … (+80 more)]" in result.observed
+    assert "state-19" not in result.observed
+
+
+@pytest.mark.parametrize(("readings", "status", "missing", "unexpected"), [
+    (("ON", "OFF", "IDLE", "OFF"), PASS, "[]", "[]"),
+    (("ON", "IDLE", "ON"), FAIL, "['OFF']", "[]"),
+    (("ON", "OFF", "IDLE", "FAULT"), FAIL, "[]", "['FAULT']"),
+    (("ON", "FAULT", "", "ALARM", "FAULT"), FAIL, "['OFF', 'IDLE']", "['FAULT', <missing>, 'ALARM']"),
+])
+def test_custom_failure_message_shows_missing_and_unexpected_states(tmp_path, readings, status, missing, unexpected):
+    active = dataset(tmp_path, "% Time,Channel\n" + "\n".join(
+        f"{index},{reading}" for index, reading in enumerate(readings)
+    ))
+    rule = custom_rule(
+        "len(missing) == 0 and len(unexpected) == 0",
+        preparation=('expected = pd.Index(["OFF", "IDLE", "ON"])\n'
+                     'found = pd.Index(df["Channel"].unique())\n'
+                     'missing = expected.difference(found)\n'
+                     'unexpected = found.difference(expected)'),
+        message="Missing expected states: {missing}\nUnexpected states found: {unexpected}",
+    )
+    run = verify(active, replace(STARTER, criteria=(rule,)), chunk_rows=2)
+    result, = run.results
+    assert result.status == status
+    if status == FAIL:
+        assert result.observed == f"Missing expected states: {missing}\nUnexpected states found: {unexpected}"
+        assert result.evidence == ({"Issue": result.observed},)
+        html = render_report(run)
+        assert "Missing expected states:" in html and "Unexpected states found:" in html
+
+
+def test_custom_groupby_statistics_and_group_keys(tmp_path):
+    active = dataset(
+        tmp_path,
+        '% Time,channel,mode,Temperature\n0,C,run,85\n1,A,run,72\n2,C,run,92\n'
+        '3,A,idle,84\n4,,run,90\n5,C,idle,\n',
+        ["% Time"],
+    )
+    statistics = custom_rule(
+        'len(sizes) == 2 and counts.sum() == 4 and (mean <= 90).all() and len(violations) == 0',
+        preparation=('groups = df.groupby("channel", sort=False)\n'
+                     'sizes = groups.size()\n'
+                     'counted = groups["Temperature"]\n'
+                     'counts = counted.count()\n'
+                     'mean = counted.mean()\n'
+                     'maximums = counted.max()\n'
+                     'violations = maximums[maximums > 80]\n'
+                     'keys = violations.index'),
+        message="Keys {keys}\nTemperatures {violations}",
+    )
+    multiple = custom_rule(
+        'sizes.sum() == 6 and len(sizes) == 5 and keys[0] == ("C", "run") and ("A", "idle") in keys',
+        preparation=('sizes = df.groupby(["channel", "mode"], dropna=False, sort=False).size()\n'
+                     'keys = sizes.index'),
+        message="Sizes {sizes}\nKeys {keys}",
+        name="Multiple group keys",
+    )
+    results = verify(active, replace(STARTER, criteria=(statistics, multiple)), chunk_rows=2).results
+    assert [result.status for result in results] == [FAIL, PASS]
+    assert results[0].observed == "Keys ['C', 'A']\nTemperatures C = 92.0, A = 84.0"
+
+    multiple = replace(multiple, options={**multiple.options, "expression": "False"})
+    result, = verify(active, replace(STARTER, criteria=(multiple,))).results
+    assert result.status == FAIL
+    assert "('C', 'run') = 2" in result.observed and "(<missing>, 'run') = 1" in result.observed
+
+
+def test_custom_set_operators_and_methods(tmp_path):
+    active = dataset(tmp_path, '% Time,State,Number\n0,ON,-1\n1,OFF,\n2,ON,\n3,,5\n4,,\n', ["% Time"])
+    rule = custom_rule(
+        'found == {"ON", "OFF", None} and numbers == {-1, None, 5} and empty < allowed '
+        'and allowed <= found and found > allowed and found >= allowed '
+        'and "ON" in found and "FAULT" not in found '
+        'and missing == {None} and combined == found and shared == allowed and changed == {None} '
+        'and found.issuperset(allowed) and allowed.issubset(found) and found.difference(allowed) == missing '
+        'and allowed.union(found) == combined and found.intersection(allowed) == shared '
+        'and allowed.symmetric_difference(found) == changed and finite.isin({-1, 5}).all()',
+        preparation=('allowed = set(["OFF", "ON"])\n'
+                     'found = set(df["State"].unique())\n'
+                     'numbers = set(df["Number"])\n'
+                     'finite = df["Number"].dropna()\n'
+                     'empty = set()\n'
+                     'missing = found - allowed\n'
+                     'combined = found | allowed\n'
+                     'shared = found & allowed\n'
+                     'changed = found ^ allowed'),
+    )
+    result, = verify(active, replace(STARTER, criteria=(rule,)), chunk_rows=2).results
+    assert result.status == PASS, result.observed
+    failure = replace(rule, options={**rule.options, "expression": "False", "failure_message": "Found {found}"})
+    result, = verify(active, replace(STARTER, criteria=(failure,))).results
+    assert result.observed == "Found {<missing>, 'OFF', 'ON'}"
+
+
+def test_custom_grouped_sets_and_failure_message(tmp_path):
+    active = dataset(tmp_path, '% Time,channel,State\n0,C,OFF\n1,A,ON\n2,C,FAULT\n3,B,ON\n'
+                               '4,A,ON\n5,B,OFF\n6,A,\n7,A,\n', ["% Time"])
+    rule = custom_rule(
+        "len(found) > 0 and len(failed) == 0",
+        preparation=('expected = {"OFF", "ON"}\n'
+                     'found = df.groupby("channel")["State"].agg(set) - {None}\n'
+                     'failed = found[found != expected]\n'
+                     'failed_channels = failed.index\n'
+                     'missing = expected - failed\n'
+                     'unexpected = failed.difference(expected)'),
+        message="Failed channels {failed_channels}\nMissing states {missing}\nUnexpected states {unexpected}",
+    )
+    run = verify(active, replace(STARTER, criteria=(rule,)), chunk_rows=2)
+    result, = run.results
+    assert result.status == FAIL and result.violations == 1
+    assert result.observed == (
+        "Failed channels ['A', 'C']\nMissing states A = {'OFF'}, C = {'ON'}\nUnexpected states C = {'FAULT'}"
+    )
+    assert result.evidence == ({"Issue": result.observed},)
+    assert "Unexpected states C = {&#39;FAULT&#39;}" in render_report(run)
+    store = SuiteStore(tmp_path / "suites.sqlite3")
+    store.save("Grouped state checks", (rule,))
+    saved, = store.list()
+    assert verify(active, saved).results == run.results
+    empty = dataset(tmp_path, "% Time,channel,State\n", name="empty.csv")
+    assert verify(empty, replace(STARTER, criteria=(rule,))).status == FAIL
+
+
+@pytest.mark.parametrize(("expression", "preparation", "message", "error"), [
+    ('df["Power_1" == "ON"', "", "Failure", "Boolean expression, line"),
+    ("True", "import pandas", "Failure", "Preparation code, line 1"),
+    ("len(df) > 0", 'df["Power_1"] = "ON"', "Failure", "Preparation code, line 1"),
+    ('len(pd.read_csv("unavailable.csv")) > 0', "", "Failure", ".read_csv() is unsupported"),
+    ('df["Power_1"].map(str).all()', "", "Failure", "Unknown name 'str'"),
+    ('df["Power_1"].str.contains(".*", regex=True).any()', "", "Failure", "positional arguments"),
+    ("True", "x = 1", "{x.__class__}", "placeholders"),
+    ("True", "x = 1", "{x:99999}", "placeholders"),
+    ("True", "x = 1", "{never_assigned}", "placeholders"),
+    ("True", "x = 1", "{x", "double braces"),
+    ("True", 'g = df.groupby("channel", axis=1)', "Failure", "Use only sort=True or False"),
+    ("True", 'g = df.groupby(["channel", "channel"])', "Failure", "distinct grouping columns"),
+    ("True", 'g = df.groupby("channel")["State"].agg("count")', "Failure", "Use .agg(set)"),
+    ("True", 'x = set()\nx.update(["ON"])', "Failure", "Use simple variable assignments"),
+    ("len(df) > 0", "\n".join("x = 1" for _ in range(130)), "Failure", "too many tokens"),
+])
+def test_custom_rejects_unsupported_code(expression, preparation, message, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        criteria.validate_criterion(custom_rule(expression, preparation=preparation, message=message))
+
+
+def test_custom_errors_do_not_stop_other_criteria(tmp_path, monkeypatch):
+    active = dataset(tmp_path, '% Time,Power_1\n0,OFF\n0.01,ON\n')
+    rules = (
+        STARTER.criteria[0],
+        custom_rule('df["Missing"].count() > 0', name="Missing column"),
+        custom_rule('df["Power_1"] == "ON"', name="Unreduced mask"),
+        custom_rule('df["Power_1"].iloc[10] == "ON"', name="Bad row"),
+        custom_rule('False', preparation='states = df["Power_1"]', message="{states}", name="Non-scalar message"),
+        custom_rule('pd.to_numeric(df["Power_1"], errors="coerce").isna().all()', name="Convert text"),
+        custom_rule('1', name="Integer"),
+        custom_rule('len(df) == 2', name="Data row count"),
+    )
+    suite = replace(STARTER, criteria=rules)
+    run = verify(active, suite)
+    assert [result.status for result in run.results] == [
+        PASS, BLOCKED, BLOCKED, BLOCKED, BLOCKED, PASS, BLOCKED, PASS,
+    ]
+    assert "Missing columns" in run.results[1].observed
+    assert "Reduce a Series" in run.results[2].observed
+    assert "Boolean expression, line 1" in run.results[3].observed
+    assert "scalar value" in run.results[4].observed
+    monkeypatch.setattr(criteria, "CUSTOM_RUNTIME_SECONDS", 0)
+    limited = verify(active, suite)
+    assert limited.results[0].status == PASS
+    assert limited.results[2].status == BLOCKED and "time limit" in limited.results[2].observed
+
+
+def test_custom_empty_csv_and_plain_report_escape(tmp_path):
+    active = dataset(tmp_path, "% Time,Power_1\n")
+    run = verify(active, replace(STARTER, criteria=(
+        custom_rule('df["Power_1"].count() > 0', message="<strong>No readings</strong>"),
+    )))
+    assert run.rows == 0 and run.status == FAIL
+    html = render_report(run)
+    assert "&lt;strong&gt;No readings&lt;/strong&gt;" in html
+    assert "<strong>No readings</strong>" not in html
+
+
+def test_custom_preparation_previews_full_source_and_partial_output(tmp_path, monkeypatch):
+    source = dataset(
+        tmp_path, "Seconds,Channel,Reading\n" + "".join(
+            f"{i / 100},a,{i if i else ''}\n" for i in range(25)
+        ), ["Seconds"], seconds_range=(0, 0.1),
+    )
+    preparation = (
+        'readings = df["Reading"]\n'
+        'states = readings.unique()\n'
+        'groups = df.groupby("Channel")["Reading"].agg(set)\n'
+        'count = len(df)\n'
+        'empty = set()'
+    )
+    automatic = criteria.run_preparation(source, preparation, chunk_rows=4)
+    assert automatic.error is None
+    assert "readings = [0 = <missing>, 1 = 1.0" in automatic.output
+    assert "… (+5 more)] (Series · 25 rows)" in automatic.output
+    assert "states = [<missing>, 1.0" in automatic.output
+    assert "groups = [a = {" in automatic.output
+    assert "Series · 1 group)" in automatic.output
+    assert "count = 25 (int)" in automatic.output
+    assert "empty = set() (set · 0 values)" in automatic.output
+    grouped = criteria.run_preparation(source, preparation + '\nshifted = groups.shift()\nunique = groups.unique()')
+    assert grouped.error is None
+    assert "shifted = [a = <missing>]" in grouped.output
+    assert "unique = [{" in grouped.output and "(ndarray · 1 values)" in grouped.output
+
+    printed = criteria.run_preparation(
+        source, preparation + '\nprint("Rows:", count)\nprint("First reading:", readings.iloc[0])\n'
+        'bad = readings.iloc[99]\nprint("Unreachable")',
+    )
+    assert printed.output == "Rows: 25\nFirst reading: <missing>"
+    assert "Preparation code, line 8" in printed.error
+    failure = criteria.run_preparation(source, preparation + "\nbad = readings.iloc[99]")
+    assert failure.output == automatic.output
+    assert "Preparation code, line 6" in failure.error
+
+    monkeypatch.setattr(criteria, "CUSTOM_RUNTIME_SECONDS", 0)
+    assert "time limit" in criteria.run_preparation(source, preparation).error
+
+
+@pytest.mark.parametrize(("preparation", "error"), [
+    ('print("x", file="sample.log")', "positional arguments only"),
+    ('print(pd.read_csv("sample.csv"))', ".read_csv() is unsupported"),
+    ('print(df["Absent"])', "Missing columns · Absent"),
+    ("print(never_assigned)", "Unknown name 'never_assigned'"),
+])
+def test_custom_preparation_uses_restricted_syntax(tmp_path, preparation, error):
+    source = dataset(tmp_path, "Seconds\n0\n", ["Seconds"])
+    result = criteria.run_preparation(source, preparation)
+    assert result.output == "" and error in result.error
+
+
+def test_custom_preparation_removes_print_statements_and_preserves_code():
+    source = (
+        '# Keep the setup\r\nstate = "é"; print(state)\r\n'
+        'print(\r\n    "Ignore this multiline print", state\r\n); active = True  # Keep this\r\n'
+        'print("Last"); print("More")  # Keep this too\r\n'
+    )
+    assert strip_debug_prints(source) == (
+        '# Keep the setup\r\nstate = "é"; \r\n'
+        'active = True  # Keep this\r\n  # Keep this too\r\n'
+    )
+    assert strip_debug_prints('print("Only");') == ""
+    assert strip_debug_prints('value = "Keep print(1) in text"') == 'value = "Keep print(1) in text"'
+
+
+def test_custom_editor_runs_preparation_before_assertion_and_keeps_it_private(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, "% Time,Power_1\n0,OFF\n0.01,ON\n")
+    original = criteria_editor.run_preparation
+    runs = []
+
+    def record(*args, **kwargs):
+        runs.append(args[0].version)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(criteria_editor, "run_preparation", record)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("custom").run()
+
+    assignments = '# Keep this comment\nstates = df["Power_1"].unique()\n'
+    debug_line = 'print("Private debug", states)\n'
+    code = assignments + debug_line
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    assert not runs and not app.download_button
+    widget(app, "button", "Run preparation").click().run()
+    assert len(runs) == 1 and any(item.value.startswith("Private debug ['OFF', 'ON']") for item in app.code)
+    assert not app.download_button
+
+    widget(app, "text_area", "Boolean expression").set_value("len(states) == 2").run()
+    assert len(runs) == 1 and any(item.value.startswith("Private debug ['OFF', 'ON']") for item in app.code)
+    widget(app, "text_area", "Preparation code").set_value(code + "# Edited").run()
+    assert not any(item.value.startswith("Private debug ['OFF', 'ON']") for item in app.code)
+    widget(app, "button", "Run preparation").click().run()
+    other_source = dataset(tmp_path, "% Time,Power_1\n1,ON\n2,OFF\n", name="other.csv")
+    app.session_state["dataset"] = other_source
+    app.run()
+    assert len(runs) == 2 and not any(item.value.startswith("Private debug ['OFF', 'ON']") for item in app.code)
+
+    widget(app, "text_area", "Failure message").set_value("Expected two states.")
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+    assert any(item.value.startswith("Private debug ['ON', 'OFF']") for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value('states[9] == "ON"')
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == BLOCKED for item in app.info)
+    assert any("Boolean expression, line 1" in item.value for item in app.text)
+    assert any(item.value.startswith("Private debug ['ON', 'OFF']") for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value("len(states) == 2")
+    widget(app, "button", "Add to suite").click().run()
+    assert any("Debug print()" in item.proto.body for item in app.get("toast"))
+    widget(app, "button", "Save as new suite").click().run()
+    widget(app, "text_input", "Shared suite name").set_value("Debugged checks")
+    widget(app, "button", "Save new suite").click().run()
+    saved, = SuiteStore().list()
+    assert saved.criteria[-1].options["preparation"] == assignments + "\n# Edited"
+    run = verify(other_source, saved)
+    assert run.results[-1].status == PASS and "Private debug" not in render_report(run)
+    assert len(runs) == 2 and not app.exception
+
+
+def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, "% Time,Power_1\n0,OFF\n0.01,ON\n")
+    original_load = criteria._custom_dataframe
+    scans = []
+
+    def record(*args, **kwargs):
+        scans.append(1)
+        return original_load(*args, **kwargs)
+
+    monkeypatch.setattr(criteria, "_custom_dataframe", record)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("custom").run()
+    widget(app, "selectbox", "Find a CSV column").select("Power_1").run()
+    assert any(item.value == 'df["Power_1"]' for item in app.code)
+    widget(app, "text_area", "Preparation code").set_value(
+        'on_rows = (df["Power_1"] == "ON").sum()\n'
+        'print("ON rows:", on_rows)\nstates = df["Power_1"].unique()'
+    )
+    widget(app, "text_area", "Boolean expression").set_value("on_rows == 2")
+    widget(app, "text_area", "Failure message").set_value("Only {on_rows} rows match. Found {states}.").run()
+    assert scans == []
+    widget(app, "button", "Test criterion").click().run()
+    assert scans == [1] and any(item.value == "Only 1 rows match. Found ['OFF', 'ON']." for item in app.text)
+    assert any(item.value == "ON rows: 1" for item in app.code)
+    assert not app.download_button
+    widget(app, "button", "Add to suite").click().run()
+    widget(app, "button", "Save as new suite").click().run()
+    widget(app, "text_input", "Shared suite name").set_value("Custom checks")
+    widget(app, "button", "Save new suite").click().run()
+    saved, = SuiteStore().list()
+    assert saved.criteria[-1].options["failure_message"] == "Only {on_rows} rows match. Found {states}."
+    assert scans == [1]
+    widget(app, "button", "Run verification").click().run()
+    assert app.dataframe[0].value["Result"].iloc[-1] == FAIL
+    assert app.download_button
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "selectbox", "Suite").select(saved.id).run()
+    scope = "legacy:" + PAGE.stem + ":"
+    app.session_state[scope + "criteria_selection"] = 2
+    app.session_state[scope + "criteria_table_revision"] += 1
+    app.run()
+    widget(app, "button", "Edit selected criterion").click().run()
+    assert widget(app, "text_area", "Boolean expression").value == "on_rows == 2"
+    widget(app, "text_area", "Boolean expression").set_value("on_rows == 1")
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+    assert len(scans) == 3
+    assert not any(item.label == "Debug output" for item in app.get("expander"))
+    widget(app, "button", "Apply changes").click().run()
+    widget(app, "button", "Run verification").click().run()
+    assert app.dataframe[0].value["Result"].iloc[-1] == PASS
     assert not app.exception

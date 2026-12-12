@@ -1,18 +1,23 @@
 """Bounded, source-order verification of a retained CSV."""
 from collections import deque
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from operator import eq, gt, lt
 import re
+from threading import Lock
+from time import monotonic
 from typing import ClassVar
 
+import numpy as np
 import pandas as pd
 import psutil
 
 from framework.admin_runtime import check_cancelled
 from framework.config import MAX_FRAME_MB, MAX_PREVIEW, MAX_PROCESS_MB
+from framework.criteria_expression import (ExpressionError, Interpreter, PreparationPreview, format_debug_output,
+                                           preview_preparation)
 from framework.data import Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source
 
 PASS = "Pass"
@@ -683,9 +688,35 @@ class AllowedValues(Evaluator):
         return self.result(observed, blocked=rows == 0 and not self.expected_values)
 
 
+class UserDefined(Evaluator):
+    label = "User-defined"
+    parameters = (
+        Parameter("preparation", "Preparation code", "optional_code", ""),
+        Parameter("expression", "Boolean expression", "code", ""),
+        Parameter("failure_message", "Failure message", "text", ""),
+    )
+
+    def compile(self, *, debug=False):
+        return Interpreter().compile(self.settings["preparation"], self.settings["expression"],
+                                     self.settings["failure_message"], debug=debug)
+
+    @property
+    def expected(self):
+        return self.settings["expression"]
+
+    def evaluate(self, program, frame, check_budget, *, debug_lines=None):
+        try:
+            passed, observed = program.evaluate(frame, check_budget, debug_lines=debug_lines)
+        except ExpressionError as error:
+            return self.result(str(error), blocked=True)
+        if not passed:
+            self.issue(observed)
+        return self.result(observed)
+
+
 RULES = {
     "sampling": SamplingInterval, "transitions": OrderedTransitions, "trigger_response": TriggerResponse,
-    "range": NumericRange, "allowed": AllowedValues,
+    "range": NumericRange, "allowed": AllowedValues, "custom": UserDefined,
 }
 
 
@@ -705,7 +736,7 @@ def expected_condition(criterion: Criterion) -> str:
         return RULES[criterion.kind](criterion).expected
 
 
-def validate_criterion(criterion: Criterion) -> Criterion:
+def _validate_criterion_fields(criterion: Criterion) -> Criterion:
     rule = RULES.get(criterion.kind)
     if rule is None or type(criterion.enabled) is not bool:
         raise ValueError("Unsupported criterion.")
@@ -730,6 +761,9 @@ def validate_criterion(criterion: Criterion) -> Criterion:
             value = tuple(item.strip() if parameter.kind == "lines" else item for item in value)
             if len(set(value)) != len(value):
                 raise ValueError(f"{parameter.label} contains duplicates.")
+        elif parameter.kind in {"code", "optional_code"}:
+            if not isinstance(value, str) or (parameter.kind == "code" and not value.strip()):
+                raise ValueError(f"{parameter.label} is required.")
         elif not isinstance(value, str) or not value.strip():
             raise ValueError(f"{parameter.label} is required.")
         elif parameter.kind != "column":
@@ -737,9 +771,15 @@ def validate_criterion(criterion: Criterion) -> Criterion:
         if parameter.kind in {"decimal", "optional_decimal"} and decimal_value(value) is None:
             raise ValueError(f"{parameter.label} must be a finite number.")
         options[parameter.key] = value
-    validated = Criterion(name_value(criterion.name), criterion.kind, options, criterion.enabled)
+    return Criterion(name_value(criterion.name), criterion.kind, options, criterion.enabled)
+
+
+def validate_criterion(criterion: Criterion) -> Criterion:
+    validated = _validate_criterion_fields(criterion)
     with localcontext(prec=DECIMAL_PRECISION):
-        rule(validated)
+        evaluator = RULES[validated.kind](validated)
+        if isinstance(evaluator, UserDefined):
+            evaluator.compile()
     return validated
 
 
@@ -761,7 +801,7 @@ STARTER = Suite("starter", 1, "Timing and power", (
 
 def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=False) -> Verification:
     header = dataset.header or inspect_source(dataset.source)
-    results, evaluators = {}, {}
+    results, evaluators, custom = {}, {}, {}
     timestamp = datetime.now(timezone.utc)
     rows = None
     with localcontext(prec=DECIMAL_PRECISION):
@@ -769,6 +809,14 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
             if not criterion.enabled:
                 continue
             rule = RULES[criterion.kind](criterion)
+            if isinstance(rule, UserDefined):
+                program = rule.compile()
+                missing = sorted(set(program.columns).difference(header.columns))
+                if missing:
+                    results[i] = rule.result("Missing columns · " + ", ".join(missing), blocked=True)
+                else:
+                    custom[i] = rule, program
+                continue
             if header.report_time and rule.settings.get("time") == "% Time":
                 rule.settings = {**rule.settings, "time": header.report_time}
             required = set(rule.columns)
@@ -804,6 +852,11 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
                             rule.consume(chunk)
                         rows += len(frame)
             results.update({i: rule.finish(rows) for i, rule in evaluators.items()})
+    if custom:
+        custom_results, custom_rows = _verify_user_defined(dataset, header, custom, chunk_rows)
+        results.update(custom_results)
+        if rows is None:
+            rows = custom_rows
     check_cancelled()
     return Verification(dataset.name, suite, timestamp, rows,
                         tuple(results[i] for i in sorted(results)), draft)
@@ -814,6 +867,127 @@ def _verification_chunks(dataset, header, columns, chunk_rows):
         dataset.source, header, usecols=columns, dtype=str, keep_default_na=False,
         chunksize=max(1, min(chunk_rows, 100_000 // len(columns))),
     ))
+
+
+CUSTOM_FRAME_MB = 128
+CUSTOM_RUNTIME_SECONDS = 20
+CUSTOM_LOCK = Lock()
+
+
+@contextmanager
+def _custom_budget():
+    process = psutil.Process()
+    with CUSTOM_LOCK:
+        deadline = monotonic() + CUSTOM_RUNTIME_SECONDS
+        frame_limit = min(CUSTOM_FRAME_MB, MAX_FRAME_MB) * 1024**2
+        rss_limit = min(MAX_PROCESS_MB * 1024**2, process.memory_info().rss + 5 * frame_limit)
+
+        def check_budget(extra=0):
+            check_cancelled()
+            if monotonic() >= deadline:
+                raise ExpressionError("User-defined verification reached its time limit.")
+            if process.memory_info().rss + extra >= rss_limit:
+                raise ExpressionError("User-defined verification reached its memory limit.")
+
+        yield frame_limit, check_budget
+
+
+@contextmanager
+def _load_custom_preview(dataset, columns, chunk_rows):
+    with _custom_budget() as (frame_limit, check_budget):
+        try:
+            header = dataset.header or inspect_source(dataset.source)
+            missing = sorted(set(columns).difference(header.columns))
+            if missing:
+                raise ExpressionError("Missing columns · " + ", ".join(missing))
+            check_budget()
+            frame = _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget)
+        except ExpressionError:
+            raise
+        except (ValueError, OSError):
+            raise ExpressionError("The CSV input could not be read.") from None
+        yield frame, check_budget
+
+
+def run_preparation(dataset: Dataset, source: str, *, chunk_rows: int = 10_000) -> PreparationPreview:
+    """Preview preparation using the original CSV and the verification resource budget."""
+    interpreter = Interpreter()
+    try:
+        steps = interpreter.compile_preparation(source, debug=True)
+        if not steps:
+            return PreparationPreview()
+        with _load_custom_preview(dataset, tuple(interpreter.columns), chunk_rows) as (frame, check_budget):
+            return preview_preparation(steps, frame, check_budget)
+    except ExpressionError as error:
+        return PreparationPreview(error=str(error))
+
+
+def run_draft_criterion(dataset: Dataset, criterion: Criterion, *, chunk_rows: int = 10_000) -> tuple[Result, str]:
+    """Test a user-defined criterion and collect its prints during the same read and evaluation."""
+    if criterion.kind != "custom":
+        raise ValueError("Choose a User-defined criterion.")
+    rule = UserDefined(_validate_criterion_fields(criterion))
+    program = rule.compile(debug=True)
+    debug_lines = []
+    try:
+        with _load_custom_preview(dataset, program.columns, chunk_rows) as (frame, check_budget):
+            result = rule.evaluate(program, frame, check_budget, debug_lines=debug_lines)
+    except ExpressionError as error:
+        result = rule.result(str(error), blocked=True)
+    return result, format_debug_output(debug_lines)
+
+
+def _verify_user_defined(dataset, header, rules, chunk_rows):
+    # Reuse identical projections and release each frame before building the next.
+    groups = {}
+    for index, (rule, program) in rules.items():
+        groups.setdefault(tuple(sorted(program.columns)), []).append((index, rule, program))
+
+    results, rows = {}, None
+    with _custom_budget() as (frame_limit, check_budget):
+        for columns, group in groups.items():
+            try:
+                check_budget()
+                frame = _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget)
+            except ExpressionError as error:
+                results.update((index, rule.result(str(error), blocked=True)) for index, rule, _ in group)
+                continue
+            except (ValueError, OSError):
+                results.update((index, rule.result("The CSV input could not be read.", blocked=True))
+                               for index, rule, _ in group)
+                continue
+            rows = len(frame)
+            for index, rule, program in group:
+                results[index] = rule.evaluate(program, frame, check_budget)
+            del frame
+    return results, rows
+
+
+def _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget):
+    chunks, rows, size = [], 0, 0
+    # A column is needed for pandas to count rows when only len(df) is used.
+    with INGEST_LOCK, _verification_chunks(dataset, header, columns or header.columns[:1], chunk_rows) as reader:
+        for frame in reader:
+            rows += len(frame)
+            if columns:
+                size += int(frame.memory_usage(deep=True).sum())
+                if size > frame_limit:
+                    raise ExpressionError("Referenced CSV columns exceed the user-defined input size limit.")
+                chunks.append(frame)
+            check_budget(size)
+        if not columns:
+            return pd.DataFrame(index=pd.RangeIndex(rows))
+        data = pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame(columns=list(columns))
+    del chunks
+    for column in data:
+        check_budget()
+        text = data[column].mask(data[column].str.fullmatch(r"\s*"))
+        number = pd.to_numeric(text, errors="coerce")
+        # Infer from the entire column so chunk boundaries cannot change the dtype.
+        missing = text.isna()
+        data[column] = number if not missing.all() and (np.isfinite(number) | missing).all() else text
+    check_budget()
+    return data
 
 
 @dataclass(frozen=True)

@@ -1,11 +1,14 @@
 """Focused dialogs for changes to a criteria suite."""
 from dataclasses import replace
 from decimal import localcontext
+import json
 
-from framework.criteria import (DECIMAL_PRECISION, RESPONSE_CONDITIONS, RESPONSE_TIMING_MODES, RULES,
-                                TRIGGER_CONDITIONS, Criterion, channel_state_suggestions, default_criterion,
-                                expected_condition, format_response_interval, response_interval,
-                                validate_criterion)
+from framework.criteria import (BLOCKED, DECIMAL_PRECISION, FAIL, PASS, RESPONSE_CONDITIONS, RESPONSE_TIMING_MODES,
+                                RULES, TRIGGER_CONDITIONS, Criterion, channel_state_suggestions,
+                                default_criterion, expected_condition, format_response_interval, response_interval,
+                                run_draft_criterion, run_preparation, validate_criterion)
+from framework.criteria_expression import (CODE_LIMIT, GROUP_REDUCTIONS, MESSAGE_LIMIT, SERIES_METHODS,
+                                           STRING_METHODS, strip_debug_prints)
 
 EXAMPLES = {
     "sampling": "Check the gap between consecutive timestamps. A 10 ms target with 10% tolerance accepts 9–11 ms.",
@@ -19,6 +22,7 @@ FIELD_PAIRS = {"target": "tolerance", "before": "after", "lower": "upper",
 
 
 def open_rule(st, index=None):
+    st.session_state.pop("preparation_preview", None)
     st.session_state["dialog"] = "add" if index is None else "edit"
     st.session_state["editor_index"] = index
     st.session_state["confirm_remove"] = False
@@ -79,6 +83,8 @@ def edit_parameters(st, kind, prefix, dataset):
     report_time = dataset.header.report_time if dataset.header else None
     if kind == "trigger_response":
         return edit_trigger_response(st, fields, prefix, dataset, report_time)
+    if kind == "custom":
+        return edit_custom_parameters(st, fields, prefix, dataset)
     for key, field in fields.items():
         if key in options:
             continue
@@ -115,6 +121,155 @@ def edit_parameters(st, kind, prefix, dataset):
         else:
             options[key] = edit_parameter(st, field, prefix, dataset.available, report_time)
     return options
+
+
+def edit_custom_parameters(st, fields, prefix, dataset):
+    st.caption("Use df to read the original CSV in recorded order. The expression must return True or False.")
+    with st.expander("Column names and Python examples"):
+        column = st.selectbox("Find a CSV column", dataset.available, index=None, key=prefix + "column_lookup")
+        if column is not None:
+            st.code(f"df[{json.dumps(column, ensure_ascii=False)}]", language="python")
+        st.markdown("**Preparation example for 100 Hz sampling**")
+        st.code(
+            'dt_ms = (df["% Time"].diff().iloc[1:] * 1000).round(3)\n'
+            'invalid_gaps = (~dt_ms.between(9, 11)).sum()\n'
+            'max_gap = dt_ms.max()',
+            language="python",
+        )
+        st.markdown("**Boolean expression**")
+        st.code("len(dt_ms) > 0 and invalid_gaps == 0", language="python")
+        st.markdown("**Failure message**")
+        st.code("Found {invalid_gaps} invalid intervals. Maximum interval was {max_gap} ms.", language=None)
+        st.caption("To show distinct readings, assign `states = df[\"Power_1\"].unique()` "
+                   "and enter `Found these states: {states}`.")
+        st.caption("Use Run preparation to preview variables during drafting. "
+                   "Add print() to show selected values in order.")
+        st.code('print("Invalid intervals:", invalid_gaps)\nprint("First gaps:", dt_ms.iloc[:5])',
+                language="python")
+        st.markdown("**Check missing and unexpected states**")
+        st.code(
+            '# Preparation code\n'
+            'expected = pd.Index(["OFF", "ON"])\n'
+            'found = pd.Index(df["Power_1"].unique())\n'
+            'missing = expected.difference(found)\n'
+            'unexpected = found.difference(expected)\n\n'
+            '# Boolean expression\n'
+            'len(missing) == 0 and len(unexpected) == 0',
+            language="python",
+        )
+        st.code("Missing expected states: {missing}\nUnexpected states found: {unexpected}", language=None)
+        methods = ", ".join(f"`.{name}()`" for name in sorted(SERIES_METHODS))
+        strings = ", ".join(f"`.str.{name}()`" for name in sorted(STRING_METHODS))
+        st.markdown(
+            f"**Supported Series methods**  \n{methods}  \n\n"
+            f"**Text methods**  \n{strings}  \n\n"
+            "You can also use assignments, arithmetic, comparisons, boolean conditions, "
+            "`len()`, `abs()`, and `pd.to_numeric()`. Filter a Series with `series[mask]`, "
+            "or use `df.loc[mask, \"Column\"]` and `series.iloc[...]` for row selection. "
+            "Use `len(states)`, `states[0]`, or `'ON' in states` after assigning "
+            "`states = df[\"Power_1\"].dropna().unique()`."
+        )
+    with st.expander("GroupBy examples"):
+        st.code(
+            '# Preparation code\n'
+            'groups = df.groupby("channel")\n'
+            'maximums = groups["Temperature"].max()\n'
+            'violations = maximums[maximums > 80]\n\n'
+            '# Boolean expression\n'
+            'len(maximums) > 0 and len(violations) == 0',
+            language="python",
+        )
+        st.code("Channels exceeding 80 degrees: {violations}", language=None)
+        st.code(
+            '# Preparation code\n'
+            'expected = {"OFF", "ON"}\n'
+            'found = df.groupby("channel")["State"].agg(set)\n'
+            'failed = found[found != expected]\n'
+            'failed_channels = failed.index\n'
+            'missing = expected - failed\n'
+            'unexpected = failed - expected\n\n'
+            '# Boolean expression\n'
+            'len(found) > 0 and len(failed) == 0',
+            language="python",
+        )
+        st.code(
+            "Failed channels: {failed_channels}\nMissing states: {missing}\nUnexpected states: {unexpected}",
+            language=None,
+        )
+        methods = ", ".join(f"`.{name}()`" for name in sorted(GROUP_REDUCTIONS))
+        st.markdown(
+            "Pass a quoted column name or a list of quoted names to `df.groupby()`. "
+            "Use `sort=False` for first-seen order and `dropna=False` to include blank group keys. "
+            f"Grouped calculations include {methods}, and `.agg(set)`."
+        )
+    with st.expander("Set examples"):
+        st.code(
+            '# Preparation code\n'
+            'expected = {"OFF", "ON"}\n'
+            'found = set(df["State"].unique())\n'
+            'missing = expected - found\n'
+            'unexpected = found - expected\n\n'
+            '# Boolean expression\n'
+            'found == expected',
+            language="python",
+        )
+        st.code("Missing states: {missing}\nUnexpected states: {unexpected}", language=None)
+        st.caption("Use set(arr) to take the elements of an existing array. "
+                   "Sets support len(), membership, set arithmetic, and set comparisons.")
+    preparation = st.text_area(fields["preparation"].label, key=prefix + "preparation",
+                               height=145, max_chars=CODE_LIMIT,
+                               help="Assign intermediate values and use print() to inspect them. "
+                                    "Print lines are removed when you add or apply the criterion.")
+    show_preparation_preview(st, dataset, preparation)
+    return {
+        "preparation": preparation,
+        "expression": st.text_area(fields["expression"].label, key=prefix + "expression", max_chars=CODE_LIMIT,
+                                   placeholder="len(dt_ms) > 0 and invalid_gaps == 0"),
+        "failure_message": st.text_area(fields["failure_message"].label, key=prefix + "failure_message",
+                                        max_chars=MESSAGE_LIMIT,
+                                        help="Use {name} for a scalar, set, grouped result, Index, or .unique() result."),
+    }
+
+
+def show_preparation_preview(st, dataset, source):
+    current = dataset.version, source
+    record = st.session_state.get("preparation_preview")
+    if record and record[0] != current:
+        st.session_state.pop("preparation_preview")
+        record = None
+    if st.button("Run preparation", disabled=not source.strip(),
+                 help="Run the preparation code against the original CSV."):
+        with st.spinner("Running preparation against the original CSV…"):
+            record = current, run_preparation(dataset, source)
+        st.session_state["preparation_preview"] = record
+    if record:
+        preview = record[1]
+        show_debug_output(st, preview.output, preview.error)
+
+
+def show_debug_output(st, output, error=None):
+    with st.expander("Debug output", expanded=True):
+        if output:
+            st.code(output, language=None, wrap_lines=True)
+        if error:
+            st.error(error)
+        elif not output:
+            st.caption("Preparation finished without output.")
+
+
+def preview_custom_criterion(st, dataset, rule):
+    try:
+        with st.spinner("Testing against the original CSV…"):
+            result, output = run_draft_criterion(dataset, rule)
+    except ValueError as error:
+        st.error("Check the criterion settings.")
+        st.text(str(error))
+        return
+    style = {PASS: st.success, FAIL: st.error, BLOCKED: st.info}
+    style[result.status](result.status)
+    st.text(result.observed)
+    if output:
+        show_debug_output(st, output)
 
 
 def cached_channel_states(st, dataset, channel):
@@ -222,6 +377,7 @@ def edit_trigger_response(st, fields, prefix, dataset, report_time):
 
 def dismiss_editor(st):
     st.session_state.pop("dialog", None)
+    st.session_state.pop("preparation_preview", None)
 
 
 def commit_draft(st, draft, criteria, selected):
@@ -254,6 +410,8 @@ def rule_editor(st, draft, dataset):
         else:
             kind = rules[index].kind
             st.markdown(f"**{RULES[kind].label}**")
+        if kind != "custom":
+            st.session_state.pop("preparation_preview", None)
         if kind in EXAMPLES:
             st.caption(EXAMPLES[kind])
 
@@ -266,9 +424,34 @@ def rule_editor(st, draft, dataset):
         name = st.text_input("Criterion name", key=prefix + "name", max_chars=120)
         options = edit_parameters(st, kind, prefix, dataset)
         enabled = st.checkbox("Enabled for verification", key=prefix + "enabled")
-        candidate = Criterion(name, kind, options, enabled)
+        preview_slot = st.empty() if kind != "custom" else None
+        notice = st.empty()
+        with st.container(horizontal=True, vertical_alignment="center"):
+            test_requested = kind == "custom" and st.button(
+                "Test criterion", help="Test the assertion and show any print output."
+            )
+            apply_requested = st.button("Add to suite" if adding else "Apply changes", type="primary")
+            if st.button("Cancel"):
+                dismiss_editor(st)
+                st.rerun()
+            if not adding and st.button("Remove criterion", type="tertiary", disabled=len(rules) <= 1,
+                                        help="A suite needs at least one criterion." if len(rules) <= 1 else None):
+                st.session_state["confirm_remove"] = True
+                st.rerun()
+
+        if test_requested:
+            with notice.container():
+                preview_custom_criterion(st, dataset, Criterion(name, kind, options, enabled))
+            return
+        if kind == "custom" and not apply_requested:
+            return
+        removed_prints = False
         try:
-            checked = validate_criterion(candidate)
+            if kind == "custom":
+                cleaned = strip_debug_prints(options["preparation"])
+                removed_prints = cleaned != options["preparation"]
+                options["preparation"] = cleaned
+            checked = validate_criterion(Criterion(name, kind, options, enabled))
         except ValueError as error:
             checked = None
             error_message = str(error)
@@ -277,35 +460,35 @@ def rule_editor(st, draft, dataset):
                             for i, rule in enumerate(rules))
             error_message = "Criterion names must be unique within a suite." if duplicate else ""
 
-        if kind == "transitions":
-            with st.container(key="criteria-preview"):
-                st.markdown("**Channel sequence**")
-                st.text(" → ".join(options["channels"]) or "Choose channels to preview the sequence.")
-        elif checked is not None:
-            with st.container(key="criteria-preview"):
-                st.markdown("**Accepted interval**" if kind == "sampling" else "**Expected condition**")
-                st.text(expected_condition(checked))
+        if preview_slot is not None:
+            with preview_slot.container():
+                if kind == "transitions":
+                    with st.container(key="criteria-preview"):
+                        st.markdown("**Channel sequence**")
+                        st.text(" → ".join(options["channels"]) or "Choose channels to preview the sequence.")
+                elif checked is not None:
+                    with st.container(key="criteria-preview"):
+                        st.markdown("**Accepted interval**" if kind == "sampling" else "**Expected condition**")
+                        st.text(expected_condition(checked))
 
-        notice = st.empty()
-        with st.container(horizontal=True, vertical_alignment="center"):
-            if st.button("Add to suite" if adding else "Apply changes", type="primary"):
-                if error_message:
-                    notice.error(error_message)
-                elif adding:
-                    commit_draft(st, draft, [*rules, checked], len(rules))
-                elif checked != rules[index]:
-                    rules[index] = checked
-                    commit_draft(st, draft, rules, index)
-                else:
-                    dismiss_editor(st)
-                    st.rerun()
-            if st.button("Cancel"):
+        if apply_requested and not error_message:
+            if removed_prints:
+                st.session_state["criterion_notice"] = "Debug print() statements were removed from the criterion."
+            if adding:
+                commit_draft(st, draft, [*rules, checked], len(rules))
+            elif checked != rules[index]:
+                rules[index] = checked
+                commit_draft(st, draft, rules, index)
+            else:
                 dismiss_editor(st)
                 st.rerun()
-            if not adding and st.button("Remove criterion", type="tertiary", disabled=len(rules) <= 1,
-                                        help="A suite needs at least one criterion." if len(rules) <= 1 else None):
-                st.session_state["confirm_remove"] = True
-                st.rerun()
+        if apply_requested and error_message:
+            with notice.container():
+                if kind == "custom":
+                    st.error("Check the criterion settings.")
+                    st.text(error_message)
+                else:
+                    st.error(error_message)
 
 
 def open_save(st, draft, *, copy):

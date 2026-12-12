@@ -154,7 +154,7 @@ Select a row in the criteria table and click **Edit selected criterion**.
 Use **Add criterion** to open the template picker. **Apply changes** and
 **Add to suite** update the draft. **Cancel** discards the open edit.
 Built-in templates cover sampling intervals, ordered transitions, trigger and
-response checks, inclusive numeric ranges, and allowed values.
+response checks, inclusive numeric ranges, allowed values, and user-defined assertions.
 
 In **Trigger and response**, choose a time column in seconds and two distinct
 signal columns. Channel 1 triggers when it reaches a value or state, crosses
@@ -206,6 +206,141 @@ values in both the live result and the HTML report. Results show all violation
 counts and the first 20 examples per criterion. When a required column is
 absent, its criterion shows **Cannot evaluate** and the remaining criteria
 still run.
+
+### User-defined criteria
+
+Choose **User-defined** under **Add criterion**. Write optional **Preparation
+code** using simple assignments, enter a **Boolean expression**, and provide a
+**Failure message**. The column picker in **Column names and Python examples**
+shows the exact reference to copy. **Test criterion** runs the current editor
+inputs against your CSV without changing the draft or the last verification run.
+
+Click **Run preparation** to inspect intermediate values while drafting. You
+can do this before filling in the boolean expression or failure message. By
+default **Debug output** previews assigned variables. To choose what appears
+and in which order, add standalone `print()` statements in **Preparation code**.
+Each print accepts positional arguments, including labels and supported
+expressions.
+
+```python
+states = df["Power_1"].unique()
+on_rows = (df["Power_1"] == "ON").sum()
+print("States:", states)
+print("Rows with power on:", on_rows)
+```
+
+Collections show up to 20 entries with a count. If a later calculation fails,
+the editor shows its line number and any output produced before it. Changing
+the preparation code or active CSV clears the preparation preview.
+**Test criterion** shows inline print output alongside the verdict.
+**Add to suite** and **Apply changes** remove prints from the criterion code.
+Debug output stays in the draft editor.
+
+This preparation code measures the gap between consecutive timestamps in
+milliseconds.
+
+```python
+dt_ms = (df["% Time"].diff().iloc[1:] * 1000).round(3)
+invalid_gaps = (~dt_ms.between(9, 11)).sum()
+max_gap = dt_ms.max()
+```
+
+Use `len(dt_ms) > 0 and invalid_gaps == 0` as the boolean expression and
+`Found {invalid_gaps} invalid intervals. Maximum interval was {max_gap} ms.`
+as the failure message. Placeholders accept scalars, sets, grouped results,
+pandas indexes, and the values returned by `.unique()`.
+Use double braces for literal braces. `False` counts as one failed assertion
+and adds the message to the evidence and HTML report. Missing columns,
+calculation errors and non-boolean results appear as **Cannot evaluate**.
+
+The evaluator uses original CSV row order and loads columns referenced by
+literal names such as `df["Power_1"]`. A column with only finite numeric readings
+and blanks is inferred as numeric. Mixed columns stay as text. Blank and
+whitespace-only cells count as missing. Numeric inference can remove leading zeros
+from an entirely numeric column. Use `pd.to_numeric(series, errors="coerce")`
+to convert a mixed column explicitly.
+
+The editor lists supported operations. Use `series[mask]` or
+`df.loc[mask, "Column"]` for filtering and `series.iloc[...]` for positions
+and slices. Combine boolean Series with `&`, `|` and `~`. Use `and`, `or` and
+`not` for scalar conditions. Use `.all()` or `.any()` to reduce a Series to a
+single boolean. Test for an empty series explicitly if it should fail. Text
+searches use literal strings. The interpreter accepts the documented Python
+subset and rejects imports, loops, user-defined functions and file or network
+operations.
+
+Use `states = df["Power_1"].unique()` in preparation code to get the distinct
+readings in first-seen order. An expression such as
+`len(states) == 2 and "ON" in states and "OFF" in states` checks that only those
+two states occur and both are present. If a column has missing readings,
+`.unique()` includes a missing value. Call `.dropna().unique()` to exclude it.
+To include the result in the failure message, enter
+`Found these states: {states}`. Messages show up to the first 20 values in
+their existing order and indicate how many were omitted. Long values are shortened
+and missing readings are displayed as `<missing>`.
+
+To check that all expected states appear and report any other states, use this
+preparation code.
+
+```python
+expected = pd.Index(["OFF", "ON"])
+found = pd.Index(df["Power_1"].unique())
+missing = expected.difference(found)
+unexpected = found.difference(expected)
+```
+
+Set the boolean expression to `len(missing) == 0 and len(unexpected) == 0` and
+enter the failure message below. The missing list keeps the expected order.
+The unexpected list keeps the order in which states first appeared. A blank
+reading is unexpected unless excluded with `.dropna()`.
+
+```text
+Missing expected states: {missing}
+Unexpected states found: {unexpected}
+```
+
+#### GroupBy and sets
+
+Use `df.groupby("channel")` or `df.groupby(["channel", "mode"])` to group by
+quoted CSV column names. Groups are sorted and rows with blank group keys
+are excluded by default. Set `sort=False` to keep first-seen order and
+`dropna=False` to include blank group keys. Use `.size()` for row counts.
+Select a column for `.count()`, `.sum()`, `.mean()`, `.median()`, `.min()`,
+`.max()`, `.std()`, `.nunique()`, `.all()`, `.any()`, and `.agg(set)`.
+Filter a grouped result with a boolean mask and use `.index` to get its keys.
+For example, `maximums[maximums > 80]` keeps only the groups above 80.
+
+Use `{"OFF", "ON"}`, `set(["OFF", "ON"])` or `set(arr)` to construct sets,
+and `set()` for an empty one. Sets support membership, `len()`, equality,
+subset and superset comparisons, and the operators `-`, `|`, `&` and `^`.
+The corresponding non-mutating methods are `.difference()`, `.union()`,
+`.intersection()`, `.symmetric_difference()`, `.issubset()` and
+`.issuperset()`. Repeated blanks count as one missing value in a set.
+Use `.dropna()` on a Series before constructing the set to exclude blanks.
+
+This example reports missing and unexpected states separately for each channel.
+
+```python
+expected = {"OFF", "ON"}
+found = df.groupby("channel")["State"].agg(set)
+failed = found[found != expected]
+failed_channels = failed.index
+missing = expected - failed
+unexpected = failed - expected
+```
+
+Use `len(found) > 0 and len(failed) == 0` as the boolean expression. Enter
+`Failed channels: {failed_channels}`, `Missing states: {missing}` and
+`Unexpected states: {unexpected}` on separate lines in the failure message.
+The message omits groups with empty differences and shows up to 20 groups
+or values per placeholder. To exclude blank states from grouped sets, use
+`found = found - {None}` before testing the sets. When combining two grouped
+sets, use results with the same group keys in the same order.
+
+The custom input limit is the smaller of 128 MiB or the configured frame limit.
+The evaluator checks the process memory budget and a 20-second time budget
+between reads and operations. A single pandas operation can finish before the
+next check. Calculations run on demand and are private to the active session.
 
 Use **Save as new suite** to share a named suite and **Save suite** to publish
 a new revision. The shared file is `local_data/criteria_suites.sqlite3` under the app
