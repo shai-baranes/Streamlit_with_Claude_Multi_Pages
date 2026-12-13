@@ -210,7 +210,7 @@ still run.
 ### User-defined criteria
 
 Choose **User-defined** under **Add criterion**. Write optional **Preparation
-code** using simple assignments, enter a **Boolean expression**, and provide a
+code** using assignments and conditions, enter a **Boolean expression**, and provide a
 **Failure message**. The column picker in **Column names and Python examples**
 shows the exact reference to copy. **Test criterion** runs the current editor
 inputs against your CSV without changing the draft or the last verification run.
@@ -235,6 +235,47 @@ the preparation code or active CSV clears the preparation preview.
 **Test criterion** shows inline print output alongside the verdict.
 **Add to suite** and **Apply changes** remove prints from the criterion code.
 Debug output stays in the draft editor.
+
+#### Conditions and f-strings
+
+Use `if`, `elif` and `else` in **Preparation code** to select a check or
+explain a failure. Blocks can be nested. Each condition needs a single
+Boolean, so use `.any()` or `.all()` to reduce a column of Boolean values.
+
+```python
+states = set(df["Power_1"].dropna())
+if len(states) == 0:
+    reason = "No readings"
+elif "ON" not in states:
+    reason = "Power never reached ON"
+else:
+    reason = "OK"
+passed = reason == "OK"
+print(f"Result: {passed}")
+print(f"Reason: {reason}")
+print(f"Found {len(states)} states: {states}")
+```
+
+Enter `passed` as the **Boolean expression** and `Power check failed. {reason}`
+as the **Failure message**. Both code fields accept inline conditions. For
+example, `df["Power_1"].iloc[-1] == "ON" if len(df) > 0 else False` checks
+the final reading and fails on an empty CSV.
+
+The editor checks syntax in every branch. Only the selected branch runs.
+A missing column used exclusively in a skipped branch is allowed. Assign
+variables on every path where you use them, including in failure messages.
+An unassigned variable or a missing column on the selected path produces
+**Cannot evaluate**.
+
+Inside `print()`, use f-strings to show supported expressions. For example,
+`print(f"Result: {passed}")` and `print("Result:", passed)` show the same
+output. Double braces print literal braces. Numeric fields accept a fixed
+precision from 0 to 15 with `f`, `e`, `g`, their uppercase forms, or `%`.
+For example, `print(f"Maximum gap: {max_gap:.3f} ms")` displays three decimal
+places. If a branch contains only debug prints, the editor replaces them
+with `pass` when you save.
+
+#### Sampling and data access
 
 This preparation code measures the gap between consecutive timestamps in
 milliseconds.

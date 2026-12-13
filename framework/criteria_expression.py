@@ -7,6 +7,7 @@ from heapq import nsmallest
 from io import StringIO
 from itertools import islice, repeat
 import operator
+import re
 from string import Formatter
 import tokenize
 from typing import Callable
@@ -17,6 +18,7 @@ from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_string_dtype
 from pandas.api.typing import DataFrameGroupBy, SeriesGroupBy
 
 CODE_LIMIT = 4096
+TOKEN_LIMIT = 384
 MESSAGE_LIMIT = 1000
 MESSAGE_VALUE_LIMIT = 20
 MESSAGE_TEXT_LIMIT = 2000
@@ -52,7 +54,9 @@ RESERVED = {"df", "pd", "len", "abs"}
 
 
 class ExpressionError(ValueError):
-    pass
+    def __init__(self, message, *, location=None):
+        self.located = location is not None
+        super().__init__(f"{location} · {message}" if self.located else message)
 
 
 def grouped_kind(value):
@@ -340,7 +344,7 @@ def parse_code(source, mode, label):
     try:
         # Bound parser work before constructing an AST. No Python bytecode is generated.
         for count, _ in enumerate(tokenize.generate_tokens(StringIO(source).readline), 1):
-            if count > 384:
+            if count > TOKEN_LIMIT:
                 raise ExpressionError(f"{label} has too many tokens. Simplify the code.")
         return ast.parse(source, mode=mode)
     except SyntaxError as error:
@@ -360,10 +364,21 @@ def debug_print(statement):
             return None
 
 
+def print_edits(statements, *, nested=False):
+    # A branch made entirely of debug prints still needs a statement after saving.
+    needs_pass = nested and all(debug_print(statement) is not None for statement in statements)
+    for statement in statements:
+        if debug_print(statement) is not None:
+            yield statement, "pass" if needs_pass else ""
+            needs_pass = False
+        elif isinstance(statement, ast.If):
+            yield from print_edits(statement.body, nested=True)
+            yield from print_edits(statement.orelse, nested=True)
+
+
 def strip_debug_prints(source):
-    """Remove only top-level print statements, preserving surrounding source text."""
-    prints = [statement for statement in parse_code(source, "exec", "Preparation code").body
-              if debug_print(statement) is not None]
+    """Remove debug statements while preserving indentation, comments and other code."""
+    prints = list(print_edits(parse_code(source, "exec", "Preparation code").body))
     if not prints:
         return source
 
@@ -380,13 +395,13 @@ def strip_debug_prints(source):
     tokens = [token for token in tokenize.generate_tokens(StringIO(source, newline=None).readline)
               if token.type != tokenize.ENDMARKER]
     positions = [offsets[token.start[0] - 1] + token.start[1] for token in tokens]
-    for statement in reversed(prints):
+    for statement, replacement in reversed(prints):
         start = ast_offset(statement.lineno, statement.col_offset)
         end = ast_offset(statement.end_lineno, statement.end_col_offset)
         following = bisect_left(positions, end)
         if following < len(tokens) and tokens[following].string == ";":
             end = positions[following + 1]
-        source = source[:start] + source[end:]
+        source = source[:start] + replacement + source[end:]
     return source
 
 
@@ -498,11 +513,29 @@ def debug_value(value, *, annotated=True):
     return f"{label} ({kind})" if annotated else label
 
 
+def debug_field(value, spec):
+    if not spec:
+        return debug_value(value, annotated=False)
+    if not isinstance(value, NUMERIC_TYPES) or isinstance(value, BOOLEAN_TYPES):
+        raise ExpressionError("Numeric formatting requires a single number.")
+    return format(value, spec)
+
+
 @dataclass
 class Evaluation:
     frame: pd.DataFrame
     names: dict
     check_budget: Callable[[], None]
+
+    def lookup(self, name, location):
+        if name not in self.names:
+            raise ExpressionError(f"{name!r} was not assigned in the selected branch.", location=location)
+        return self.names[name]
+
+    def require_columns(self, names):
+        missing = [name for name in names if name not in self.frame.columns]
+        if missing:
+            raise ExpressionError("Missing columns · " + ", ".join(missing))
 
 
 @dataclass(frozen=True)
@@ -511,12 +544,14 @@ class PreparationPreview:
     error: str | None = None
 
 
-def execute_preparation(steps, context, debug_lines):
-    for name, expression in steps:
-        if name is not None:
-            context.names[name] = expression(context)
-        elif debug_lines is not None:
-            debug_lines.append(expression(context))
+@dataclass(frozen=True)
+class Preparation:
+    steps: tuple[Callable, ...]
+    has_prints: bool
+
+    def execute(self, context, debug_lines):
+        for step in self.steps:
+            step(context, debug_lines)
 
 
 def format_debug_output(lines):
@@ -526,15 +561,15 @@ def format_debug_output(lines):
     return output
 
 
-def preview_preparation(steps, frame, check_budget):
+def preview_preparation(preparation, frame, check_budget):
     context = Evaluation(frame, {}, check_budget)
     lines = []
     error = None
     try:
-        execute_preparation(steps, context, lines)
+        preparation.execute(context, lines)
     except ExpressionError as failure:
         error = str(failure)
-    if not any(name is None for name, _ in steps):
+    if not preparation.has_prints:
         lines = [f"{name} = {debug_value(value)}" for name, value in context.names.items()]
     return PreparationPreview(format_debug_output(lines), error)
 
@@ -542,20 +577,21 @@ def preview_preparation(steps, frame, check_budget):
 @dataclass(frozen=True)
 class Program:
     columns: tuple[str, ...]
-    assignments: tuple
+    required_columns: frozenset[str]
+    preparation: Preparation
     assertion: Callable
     message: tuple
 
     def evaluate(self, frame, check_budget, *, debug_lines=None):
         context = Evaluation(frame, {}, check_budget)
-        execute_preparation(self.assignments, context, debug_lines)
+        self.preparation.execute(context, debug_lines)
         if self.assertion(context):
             return True, "The boolean expression returned True."
         parts = []
         for text, field in self.message:
             parts.append(text)
             if field is not None:
-                value = context.names[field]
+                value = context.lookup(field, "Failure message")
                 if grouped_kind(value):
                     parts.append(format_grouped(value, check_budget))
                 elif isinstance(value, frozenset):
@@ -578,6 +614,9 @@ class Interpreter:
 
     def __init__(self):
         self.columns = {}
+        self.required_columns = set()
+        self.in_branch = False
+        self.has_prints = False
         self.names = set()
         self.frame_groups = set()
         self.label = "Preparation code"
@@ -586,7 +625,7 @@ class Interpreter:
         return ExpressionError(f"{self.label}, line {node.lineno} · {message}")
 
     def action(self, node, run):
-        label, line = self.label, node.lineno
+        location = f"{self.label}, line {node.lineno}"
 
         def execute(context):
             try:
@@ -595,16 +634,12 @@ class Interpreter:
                 context.check_budget()
                 return result
             except ExpressionError as error:
-                if getattr(error, "located", False):
+                if error.located:
                     raise
-                located = ExpressionError(f"{label}, line {line} · {error}")
-                located.located = True
-                raise located from None
+                raise ExpressionError(str(error), location=location) from None
             except (ArithmeticError, IndexError, KeyError, TypeError, ValueError) as error:
                 # Bound diagnostic strings and keep implementation tracebacks out of results.
-                located = ExpressionError(f"{label}, line {line} · {str(error)[:220]}")
-                located.located = True
-                raise located from None
+                raise ExpressionError(str(error)[:220], location=location) from None
 
         return execute
 
@@ -612,7 +647,17 @@ class Interpreter:
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
             raise self.error(node, 'Use a quoted CSV column name, such as df["Power_1"].')
         self.columns[node.value] = None
+        if not self.in_branch:
+            self.required_columns.add(node.value)
         return node.value
+
+    def column_action(self, node, names, run):
+        # Conditional columns may be absent from the current file. Check them only on access.
+        def read(context):
+            context.require_columns(names)
+            return run(context)
+
+        return self.action(node, read if self.in_branch else run)
 
     def is_frame_group(self, node):
         match node:
@@ -620,6 +665,8 @@ class Interpreter:
                 return name in self.frame_groups
             case ast.Call(func=ast.Attribute(value=ast.Name(id="df"), attr="groupby")):
                 return True
+            case ast.IfExp(body=body, orelse=other):
+                return self.is_frame_group(body) or self.is_frame_group(other)
             case _:
                 return False
 
@@ -639,7 +686,12 @@ class Interpreter:
                     or not isinstance(keyword.value, ast.Constant) or type(keyword.value.value) is not bool):
                 raise self.error(node, "Use only sort=True or False and dropna=True or False with df.groupby().")
             options[keyword.arg] = keyword.value.value
-        return self.action(node, lambda ctx: ctx.frame.groupby(keys, **options))
+        names = (keys,) if isinstance(keys, str) else keys
+        return self.column_action(node, names, lambda ctx: ctx.frame.groupby(keys, **options))
+
+    def condition(self, node):
+        test = self.expression(node)
+        return self.action(node, lambda ctx: boolean(test(ctx)))
 
     def expression(self, node):
         match node:
@@ -651,9 +703,18 @@ class Interpreter:
                         raise self.error(node, str(error)) from None
                 return lambda _: value
             case ast.Name(id=name) if name in self.names:
-                return lambda ctx: ctx.names[name]
+                location = f"{self.label}, line {node.lineno}"
+                return lambda ctx: ctx.lookup(name, location)
             case ast.Name(id=name):
                 raise self.error(node, f"Unknown name {name!r}. Assign it in preparation code first.")
+            case ast.IfExp(test=test, body=body, orelse=other):
+                condition = self.condition(test)
+                outer = self.in_branch
+                self.in_branch = True
+                when_true = self.expression(body)
+                when_false = self.expression(other)
+                self.in_branch = outer
+                return lambda ctx: when_true(ctx) if condition(ctx) else when_false(ctx)
             case ast.List(elts=items) | ast.Tuple(elts=items):
                 if any(not isinstance(item, ast.Constant) and not (
                         isinstance(item, ast.UnaryOp) and isinstance(item.op, (ast.UAdd, ast.USub))
@@ -667,15 +728,22 @@ class Interpreter:
                 return self.action(node, lambda ctx: make_set(tuple(value(ctx) for value in values), ctx.check_budget))
             case ast.Subscript(value=ast.Name(id="df"), slice=column):
                 name = self.read_column(column)
-                return lambda ctx: ctx.frame[name]
+                return self.column_action(node, (name,), lambda ctx: ctx.frame[name])
             case ast.Subscript(value=ast.Attribute(value=ast.Name(id="df"), attr="loc"),
                                slice=ast.Tuple(elts=[mask, column])):
                 name = self.read_column(column)
                 rows = self.expression(mask)
-                return self.action(node, lambda ctx: select_rows(ctx.frame[name], rows(ctx), False))
+                return self.column_action(node, (name,), lambda ctx: select_rows(ctx.frame[name], rows(ctx), False))
             case ast.Subscript(value=target, slice=column) if self.is_frame_group(target):
                 groups, name = self.expression(target), self.read_column(column)
-                return self.action(node, lambda ctx: groups(ctx)[name])
+
+                def grouped_column(ctx):
+                    group = groups(ctx)
+                    if not isinstance(group, DataFrameGroupBy):
+                        raise ExpressionError("Select a named column from a DataFrame group.")
+                    return group[name]
+
+                return self.column_action(node, (name,), grouped_column)
             case ast.Subscript(value=target, slice=selection):
                 positional = isinstance(target, ast.Attribute) and target.attr == "iloc"
                 values = self.expression(target.value if positional else target)
@@ -707,6 +775,8 @@ class Interpreter:
                 return self.action(node, lambda ctx: check_comparisons(operations, expressions, ctx))
             case ast.Call():
                 return self.call(node)
+            case ast.JoinedStr():
+                raise self.error(node, "Use f-strings directly inside print() in preparation code.")
         raise self.error(node, f"Unsupported syntax ({type(node).__name__}).")
 
     def index_expression(self, node):
@@ -776,37 +846,106 @@ class Interpreter:
         apply = string_call if string else series_call
         return self.action(node, lambda ctx: apply(receiver(ctx), method, [argument(ctx) for argument in args]))
 
-    def compile_preparation(self, preparation, *, debug=False):
+    def print_field(self, node):
+        if node.conversion != -1:
+            raise self.error(node, "Use {value} or a numeric format such as {value:.3f}.")
+        spec = ""
+        if node.format_spec is not None:
+            # Never pass arbitrary widths, dynamic specifications or objects to format().
+            parts = node.format_spec.values
+            if (len(parts) != 1 or not isinstance(parts[0], ast.Constant)
+                    or not re.fullmatch(r"\.(?:[0-9]|1[0-5])[fFeEgG%]", parts[0].value)):
+                raise self.error(node, "Use a numeric precision from 0 to 15, such as {value:.3f}.")
+            spec = parts[0].value
+        value = self.expression(node.value)
+        return self.action(node, lambda ctx: debug_field(value(ctx), spec))
+
+    def print_argument(self, node):
+        if isinstance(node, ast.JoinedStr):
+            # Python 3.11 counts a complete f-string as one token, including embedded code.
+            if sum(1 for _ in ast.walk(node)) > TOKEN_LIMIT:
+                raise self.error(node, "This f-string is too complex. Simplify the expressions.")
+            parts = [self.print_field(part) if isinstance(part, ast.FormattedValue) else self.expression(part)
+                     for part in node.values]
+            return lambda ctx: "".join(part(ctx) for part in parts)
+        value = self.expression(node)
+        return lambda ctx: debug_value(value(ctx), annotated=False)
+
+    def print_step(self, call):
+        if call.keywords:
+            raise self.error(call, "Debug print() accepts positional arguments only.")
+        self.has_prints = True
+        args = tuple(self.print_argument(argument) for argument in call.args)
+        line = self.action(call, lambda ctx: " ".join(arg(ctx) for arg in args))
+
+        def emit(ctx, debug_lines):
+            if debug_lines is not None:
+                debug_lines.append(line(ctx))
+
+        return emit
+
+    def assignment(self, name, value):
+        expression = self.expression(value)
+        self.names.add(name)
+        if self.is_frame_group(value):
+            self.frame_groups.add(name)
+        else:
+            self.frame_groups.discard(name)
+
+        def assign(ctx, debug_lines):
+            ctx.names[name] = expression(ctx)
+
+        return assign
+
+    def conditional_step(self, node, debug):
+        condition = self.condition(node.test)
+        # Compile siblings against the same incoming names. After the conditional,
+        # lookup checks that the chosen path really assigned a referenced name.
+        outer = self.in_branch
+        self.in_branch = True
+        names, groups = self.names.copy(), self.frame_groups.copy()
+        when_true = self.compile_block(node.body, debug)
+        true_names, true_groups = self.names, self.frame_groups
+        self.names, self.frame_groups = names, groups
+        when_false = self.compile_block(node.orelse, debug)
+        self.names.update(true_names)
+        self.frame_groups.update(true_groups)
+        self.in_branch = outer
+
+        def choose(ctx, debug_lines):
+            selected = when_true if condition(ctx) else when_false
+            selected.execute(ctx, debug_lines)
+
+        return choose
+
+    def compile_block(self, statements, debug):
         steps = []
-        for statement in parse_code(preparation, "exec", self.label).body:
+        for statement in statements:
             call = debug_print(statement) if debug else None
             if call is not None:
-                if call.keywords:
-                    raise self.error(call, "Debug print() accepts positional arguments only.")
-                args = tuple(self.expression(argument) for argument in call.args)
-                steps.append((None, self.action(
-                    call, lambda ctx, args=args: " ".join(debug_value(arg(ctx), annotated=False) for arg in args)
-                )))
+                steps.append(self.print_step(call))
                 continue
             match statement:
                 case ast.Assign(targets=[ast.Name(id=name)], value=value) if name not in RESERVED and not name.startswith("_"):
-                    steps.append((name, self.expression(value)))
-                    self.names.add(name)
-                    if self.is_frame_group(value):
-                        self.frame_groups.add(name)
-                    else:
-                        self.frame_groups.discard(name)
+                    steps.append(self.assignment(name, value))
+                case ast.If():
+                    steps.append(self.conditional_step(statement, debug))
+                case ast.Pass():
+                    continue
                 case _:
-                    raise self.error(statement, "Use simple variable assignments such as reading = df[\"Column\"].")
-        return tuple(steps)
+                    raise self.error(statement, "Use simple variable assignments or if/elif/else blocks.")
+        return Preparation(tuple(steps), self.has_prints)
+
+    def compile_preparation(self, preparation, *, debug=False):
+        return self.compile_block(parse_code(preparation, "exec", self.label).body, debug)
 
     def compile(self, preparation, expression, failure_message, *, debug=False):
-        assignments = self.compile_preparation(preparation, debug=debug)
+        steps = self.compile_preparation(preparation, debug=debug)
         self.label = "Boolean expression"
         node = parse_code(expression, "eval", self.label).body
         assertion = self.expression(node)
         message = self.parse_message(failure_message)
-        return Program(tuple(self.columns), assignments,
+        return Program(tuple(self.columns), frozenset(self.required_columns), steps,
                        self.action(node, lambda ctx: boolean(assertion(ctx))), message)
 
     def parse_message(self, message):

@@ -144,7 +144,7 @@ def edit_custom_parameters(st, fields, prefix, dataset):
                    "and enter `Found these states: {states}`.")
         st.caption("Use Run preparation to preview variables during drafting. "
                    "Add print() to show selected values in order.")
-        st.code('print("Invalid intervals:", invalid_gaps)\nprint("First gaps:", dt_ms.iloc[:5])',
+        st.code('print("Invalid intervals:", invalid_gaps)\nprint(f"Maximum gap: {max_gap:.3f} ms")',
                 language="python")
         st.markdown("**Check missing and unexpected states**")
         st.code(
@@ -169,6 +169,30 @@ def edit_custom_parameters(st, fields, prefix, dataset):
             "Use `len(states)`, `states[0]`, or `'ON' in states` after assigning "
             "`states = df[\"Power_1\"].dropna().unique()`."
         )
+    with st.expander("Conditions and f-strings"):
+        st.markdown("**Preparation code**")
+        st.code(
+            'states = set(df["Power_1"].dropna())\n'
+            'if len(states) == 0:\n'
+            '    reason = "No readings"\n'
+            'elif "ON" not in states:\n'
+            '    reason = "Power never reached ON"\n'
+            'else:\n'
+            '    reason = "OK"\n'
+            'passed = reason == "OK"\n'
+            'print(f"Result: {passed}")\n'
+            'print(f"Reason: {reason}")',
+            language="python",
+        )
+        st.markdown("**Boolean expression**")
+        st.code("passed", language="python")
+        st.markdown("**Failure message**")
+        st.code("Power check failed. {reason}", language=None)
+        st.caption("Each condition needs one Boolean. Use .any() or .all() for a Series. "
+                   "Inline conditions work in both code fields.")
+        st.code('df["Power_1"].iloc[-1] == "ON" if len(df) > 0 else False', language="python")
+        st.caption("In print(), f-strings can show calculations and format numbers with 0 to 15 digits "
+                   "of precision, for example `print(f\"Maximum gap: {max_gap:.3f} ms\")`.")
     with st.expander("GroupBy examples"):
         st.code(
             '# Preparation code\n'
@@ -217,8 +241,8 @@ def edit_custom_parameters(st, fields, prefix, dataset):
         st.caption("Use set(arr) to take the elements of an existing array. "
                    "Sets support len(), membership, set arithmetic, and set comparisons.")
     preparation = st.text_area(fields["preparation"].label, key=prefix + "preparation",
-                               height=145, max_chars=CODE_LIMIT,
-                               help="Assign intermediate values and use print() to inspect them. "
+                               height=210, max_chars=CODE_LIMIT,
+                               help="Use assignments and if/elif/else blocks. Inspect values with print(). "
                                     "Print lines are removed when you add or apply the criterion.")
     show_preparation_preview(st, dataset, preparation)
     return {

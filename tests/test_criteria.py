@@ -1013,7 +1013,120 @@ def test_custom_grouped_sets_and_failure_message(tmp_path):
     assert verify(empty, replace(STARTER, criteria=(rule,))).status == FAIL
 
 
+@pytest.mark.parametrize(("rows", "status", "reason"), [
+    ("", FAIL, "No readings"),
+    ("0,OFF\n", FAIL, "Never ON"),
+    ("0,ON\n", FAIL, "Always ON"),
+    ("0,ON\n0.01,FAULT\n", FAIL, "Fault"),
+    ("0,OFF\n0.01,ON\n", PASS, "OK"),
+])
+def test_custom_conditionals_and_formatted_prints(tmp_path, rows, status, reason):
+    source = dataset(tmp_path, "% Time,Power_1\n" + rows, ["% Time"])
+    code = '''states = set(df["Power_1"].dropna())
+reason = "OK"
+if len(states) == 0:
+    reason = "No readings"
+elif "ON" not in states:
+    reason = "Never ON"
+elif len(states) == 1:
+    reason = "Always ON"
+else:
+    if "FAULT" in states:
+        reason = "Fault"
+passed = reason == "OK"
+print("Result:", passed)
+print(f"Result: {passed}")
+print(f"Reason: {reason}")
+print(f"{{{len(states)}}} states, {'PASS' if passed else 'FAIL'}")'''
+    expression = 'passed if len(df) > 0 else False'
+    rule = custom_rule(expression, preparation=code, message="Power check failed. {reason}")
+    preview = criteria.run_preparation(source, code, chunk_rows=1)
+    result, output = criteria.run_draft_criterion(source, rule, chunk_rows=1)
+    assert preview.error is None and output == preview.output
+    assert result.status == status
+    assert output.splitlines() == [f"Result: {status == PASS}", f"Result: {status == PASS}",
+                                   f"Reason: {reason}", f"{{{len(rows.splitlines())}}} states, {status.upper()}"]
+    if status == FAIL:
+        assert result.observed == f"Power check failed. {reason}"
+    clean = custom_rule(expression, preparation=strip_debug_prints(code), message=rule.options["failure_message"])
+    assert verify(source, replace(STARTER, criteria=(clean,)), chunk_rows=1).results == (result,)
+
+
+def test_custom_conditional_projection_and_grouped_prints(tmp_path, monkeypatch):
+    source = dataset(tmp_path, "% Time,Group,Reading\n0,A,4\n1,A,9\n", ["% Time"])
+    code = '''if (df["Reading"] > 0).all():
+    groups = df.groupby("Group")
+elif df["Absent"].any():
+    groups = df.groupby("Missing")
+else:
+    bad = 1 / 0
+    groups = df.groupby("Other")
+maximum = groups["Reading"].max()
+avg = df["Reading"].mean() if len(df) > 0 else df["Missing"].mean()
+print(f"Groups: {maximum}")
+print(f"Average: {avg:.3f}, ratio: {avg / 10:.1%}", f"Rows: {len(df)}")'''
+    expression = 'maximum.max() == 9 if avg > 5 else df.loc[df["Reading"] > 0, "Other"].any()'
+    original = criteria._custom_dataframe
+    scans = []
+
+    def record(dataset, header, columns, *args):
+        scans.append(columns)
+        return original(dataset, header, columns, *args)
+
+    monkeypatch.setattr(criteria, "_custom_dataframe", record)
+    rule = custom_rule(expression, preparation=code)
+    result, output = criteria.run_draft_criterion(source, rule)
+    assert result.status == PASS, result.observed
+    assert output == "Groups: [A = 9] (Series · 1 group)\nAverage: 6.500, ratio: 65.0% Rows: 2"
+    assert scans == [("Group", "Reading")]
+    clean = custom_rule(expression, preparation=strip_debug_prints(code))
+    assert verify(source, replace(STARTER, criteria=(clean,))).status == PASS
+    assert len(scans) == 2
+
+
+@pytest.mark.parametrize(("preparation", "expression", "message", "error"), [
+    ('if df["Reading"] > 0:\n    x = 1', 'True', 'Failed', 'Reduce a Series'),
+    ('', 'True if 1 else False', 'Failed', 'Expected one True or False'),
+    ('if False:\n    x = True', 'x', 'Failed', "Boolean expression, line 1 · 'x' was not assigned"),
+    ('if False:\n    x = 1', 'False', '{x}', "Failure message · 'x' was not assigned"),
+    ('if True:\n    x = df["Absent"]', 'True', 'Failed', "Preparation code, line 2 · Missing columns · Absent"),
+    ('', 'False if False else df["Absent"].any()', 'Failed', "Boolean expression, line 1 · Missing columns"),
+    ('if True:\n    g = df.groupby(["Reading", "Absent"])', 'True', 'Failed', 'Missing columns · Absent'),
+    ('if True:\n    g = df.groupby("Reading")["Absent"]', 'True', 'Failed', 'Missing columns · Absent'),
+])
+def test_custom_conditional_errors(tmp_path, preparation, expression, message, error):
+    source = dataset(tmp_path, "% Time,Reading\n0,1\n1,2\n", ["% Time"])
+    rule = custom_rule(expression, preparation=preparation, message=message)
+    result, _ = criteria.run_draft_criterion(source, rule)
+    assert result.status == BLOCKED and error in result.observed
+    assert verify(source, replace(STARTER, criteria=(rule,))).results == (result,)
+
+
+def test_custom_nested_debug_output_and_cleanup(tmp_path):
+    source = dataset(tmp_path, "% Time,Reading\n0,1\n1,2\n", ["% Time"])
+    code = '''if True:
+    if False: print("unused")
+    elif True:
+        print(f"Début {len(df)}")  # Preserve comment
+        print(f"{df['Reading'].iloc[9]}")
+    else: print("skipped"); print("skipped again")
+else:
+    print("unused")
+passed = True'''
+    preview = criteria.run_preparation(source, code)
+    assert preview.output == "Début 2"
+    assert preview.error.startswith("Preparation code, line 5")
+    cleaned = strip_debug_prints(code)
+    assert "print(" not in cleaned and len(re.findall(r"\bpass\b", cleaned)) == 4
+    assert "# Preserve comment" in cleaned
+    assert criteria.run_preparation(source, cleaned).output == "passed = True (bool)"
+    assert criteria.run_draft_criterion(source, custom_rule("passed", preparation=cleaned))[0].status == PASS
+
+
 @pytest.mark.parametrize(("expression", "preparation", "message", "error"), [
+    ("True", "if False:\n    import pandas", "Failure", "Preparation code, line 2"),
+    ("True if True else open('data')", "", "Failure", "Unsupported function"),
+    ("True", "text = f'{len(df)}'", "Failure", "Use f-strings directly inside print()"),
     ('df["Power_1" == "ON"', "", "Failure", "Boolean expression, line"),
     ("True", "import pandas", "Failure", "Preparation code, line 1"),
     ("len(df) > 0", 'df["Power_1"] = "ON"', "Failure", "Preparation code, line 1"),
@@ -1115,6 +1228,12 @@ def test_custom_preparation_previews_full_source_and_partial_output(tmp_path, mo
 
 
 @pytest.mark.parametrize(("preparation", "error"), [
+    ('if False:\n    print(f"{df.to_csv()}")', ".to_csv() is unsupported"),
+    ('print(f"{1:.16f}")', "precision from 0 to 15"),
+    ('print(f"{1:1000000f}")', "precision from 0 to 15"),
+    ('print(f"{1:{len(df)}f}")', "precision from 0 to 15"),
+    ('print(f"{True:.3f}")', "requires a single number"),
+    ('if False:\n    x = 1\nprint(f"{x}")', "Preparation code, line 3 · 'x' was not assigned"),
     ('print("x", file="sample.log")', "positional arguments only"),
     ('print(pd.read_csv("sample.csv"))', ".read_csv() is unsupported"),
     ('print(df["Absent"])', "Missing columns · Absent"),
@@ -1218,7 +1337,11 @@ def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
     assert any(item.value == 'df["Power_1"]' for item in app.code)
     widget(app, "text_area", "Preparation code").set_value(
         'on_rows = (df["Power_1"] == "ON").sum()\n'
-        'print("ON rows:", on_rows)\nstates = df["Power_1"].unique()'
+        'if on_rows > 0:\n'
+        '    print(f"ON rows: {on_rows}")\n'
+        'else:\n'
+        '    print("No ON rows")\n'
+        'states = df["Power_1"].unique()'
     )
     widget(app, "text_area", "Boolean expression").set_value("on_rows == 2")
     widget(app, "text_area", "Failure message").set_value("Only {on_rows} rows match. Found {states}.").run()
@@ -1233,6 +1356,7 @@ def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
     widget(app, "button", "Save new suite").click().run()
     saved, = SuiteStore().list()
     assert saved.criteria[-1].options["failure_message"] == "Only {on_rows} rows match. Found {states}."
+    assert "if on_rows > 0:\n    pass\nelse:\n    pass" in saved.criteria[-1].options["preparation"]
     assert scans == [1]
     widget(app, "button", "Run verification").click().run()
     assert app.dataframe[0].value["Result"].iloc[-1] == FAIL
@@ -1246,6 +1370,7 @@ def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
     app.session_state[scope + "criteria_table_revision"] += 1
     app.run()
     widget(app, "button", "Edit selected criterion").click().run()
+    assert widget(app, "text_area", "Preparation code").value == saved.criteria[-1].options["preparation"]
     assert widget(app, "text_area", "Boolean expression").value == "on_rows == 2"
     widget(app, "text_area", "Boolean expression").set_value("on_rows == 1")
     widget(app, "button", "Test criterion").click().run()

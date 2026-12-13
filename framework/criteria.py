@@ -810,12 +810,7 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
                 continue
             rule = RULES[criterion.kind](criterion)
             if isinstance(rule, UserDefined):
-                program = rule.compile()
-                missing = sorted(set(program.columns).difference(header.columns))
-                if missing:
-                    results[i] = rule.result("Missing columns · " + ", ".join(missing), blocked=True)
-                else:
-                    custom[i] = rule, program
+                custom[i] = rule, rule.compile()
                 continue
             if header.report_time and rule.settings.get("time") == "% Time":
                 rule.settings = {**rule.settings, "time": header.report_time}
@@ -892,14 +887,20 @@ def _custom_budget():
         yield frame_limit, check_budget
 
 
+def _custom_projection(program, available):
+    # Read available branch inputs in the same scan, deferring missing ones until use.
+    missing = sorted(program.required_columns.difference(available))
+    if missing:
+        raise ExpressionError("Missing columns · " + ", ".join(missing))
+    return tuple(sorted(available.intersection(program.columns)))
+
+
 @contextmanager
-def _load_custom_preview(dataset, columns, chunk_rows):
+def _load_custom_preview(dataset, program, chunk_rows):
     with _custom_budget() as (frame_limit, check_budget):
         try:
             header = dataset.header or inspect_source(dataset.source)
-            missing = sorted(set(columns).difference(header.columns))
-            if missing:
-                raise ExpressionError("Missing columns · " + ", ".join(missing))
+            columns = _custom_projection(program, set(header.columns))
             check_budget()
             frame = _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget)
         except ExpressionError:
@@ -913,11 +914,11 @@ def run_preparation(dataset: Dataset, source: str, *, chunk_rows: int = 10_000) 
     """Preview preparation using the original CSV and the verification resource budget."""
     interpreter = Interpreter()
     try:
-        steps = interpreter.compile_preparation(source, debug=True)
-        if not steps:
+        preparation = interpreter.compile_preparation(source, debug=True)
+        if not preparation.steps:
             return PreparationPreview()
-        with _load_custom_preview(dataset, tuple(interpreter.columns), chunk_rows) as (frame, check_budget):
-            return preview_preparation(steps, frame, check_budget)
+        with _load_custom_preview(dataset, interpreter, chunk_rows) as (frame, check_budget):
+            return preview_preparation(preparation, frame, check_budget)
     except ExpressionError as error:
         return PreparationPreview(error=str(error))
 
@@ -930,7 +931,7 @@ def run_draft_criterion(dataset: Dataset, criterion: Criterion, *, chunk_rows: i
     program = rule.compile(debug=True)
     debug_lines = []
     try:
-        with _load_custom_preview(dataset, program.columns, chunk_rows) as (frame, check_budget):
+        with _load_custom_preview(dataset, program, chunk_rows) as (frame, check_budget):
             result = rule.evaluate(program, frame, check_budget, debug_lines=debug_lines)
     except ExpressionError as error:
         result = rule.result(str(error), blocked=True)
@@ -939,11 +940,17 @@ def run_draft_criterion(dataset: Dataset, criterion: Criterion, *, chunk_rows: i
 
 def _verify_user_defined(dataset, header, rules, chunk_rows):
     # Reuse identical projections and release each frame before building the next.
-    groups = {}
-    for index, (rule, program) in rules.items():
-        groups.setdefault(tuple(sorted(program.columns)), []).append((index, rule, program))
-
     results, rows = {}, None
+    groups = {}
+    available = set(header.columns)
+    for index, (rule, program) in rules.items():
+        try:
+            columns = _custom_projection(program, available)
+        except ExpressionError as error:
+            results[index] = rule.result(str(error), blocked=True)
+            continue
+        groups.setdefault(columns, []).append((index, rule, program))
+
     with _custom_budget() as (frame_limit, check_budget):
         for columns, group in groups.items():
             try:
