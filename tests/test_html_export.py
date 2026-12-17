@@ -72,12 +72,14 @@ def test_operational_upload_projection_and_export(tmp_path, monkeypatch, operati
     app.file_uploader[0].set_value(("signals.csv", content, "text/csv")).run()
     assert app.multiselect[0].options == ["probe"]
     app.button[-1].click().run()
-    assert list(app.session_state["df_full"]) == ["% Time"]
+    assert list(app.session_state["df_full"]) == ["% Time", "Seconds elapsed"]
+    assert app.dataframe[0].value["Seconds elapsed"].tolist() == [14.0, 0.0]
     app.multiselect[0].set_value(["probe"])
     app.button[-1].click().run()
     assert app.session_state["df_full"]["% Time"].tolist() == ["00017", "00003"]
     app.switch_page("pages/0_🔧_Engineering_Explorer.py").run()
     assert not app.exception and not reports
+    assert "Seconds elapsed" in next(w for w in app.selectbox if w.label == "Value field").options
     panel = next(item.value for item in app.markdown if "CSV metadata" in item.value)
     assert all(entry in panel for entry in entries)
     next(button for button in app.button if button.label == "Export page as HTML").click().run()
@@ -177,14 +179,22 @@ def test_charts_without_sales_date_keep_other_charts(monkeypatch):
     assert all("Aggregated Profit" not in chart["layout"].get("title", {}).get("text", "") for chart in charts)
 
 
+def flight_sample():
+    frame = load_projection(
+        ROOT / "synthetic_sales_data_real_header.csv", ["% Time", *ALWAYS_LOAD_COLUMNS]
+    )
+    # Give the export tests the same valid route with or without a startup row.
+    return frame.loc[frame["Altitude"].ne(0)].reset_index(drop=True)
+
+
 def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):
     from framework import terrain, trajectory_chart
 
     # Each AppTest runtime has its own component registry.
     monkeypatch.delitem(sys.modules, trajectory_chart.__name__)
-    monkeypatch.setattr(terrain, "ENABLE_DEMO_TERRAIN", False)
+    monkeypatch.setattr(terrain, "ENABLE_OCEAN", False)
     reports = collect_documents(monkeypatch)
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
+    frame = flight_sample()
     frame = frame.drop(columns=["latitude_2", "altitude_2"]).copy()
     frame.loc[frame.index[0], "latitude"] = 100  # An out-of-range sample.
     page = ROOT / "pages" / "2_✈️_3D_Flight_Simulation.py"
@@ -211,23 +221,63 @@ def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):
     assert "Showing the primary route only." in report
     assert "Playback uses 300 evenly distributed frames" in report
     data = json.loads(re.search(r'<script type="application/json">(.*?)</script>', report)[1])
-    assert len(data["rows"]) == 300 and not data["hasSecondary"] and data["terrain"] is None
+    assert len(data["rows"]) == 300 and not data["hasSecondary"] and data["ocean"] is None
     assert data["initialState"] == {**view, "status": "paused"}
 
 
-def test_trajectory_report_exports_each_sessions_settings(monkeypatch):
+def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(monkeypatch):
+    monkeypatch.delitem(sys.modules, "framework.trajectory_chart", raising=False)
+    reports = collect_documents(monkeypatch)
+    frame = flight_sample()
+    frame.loc[0, "altitude_2"] = 0
+    app = AppTest.from_file(str(ROOT / "pages" / "2_✈️_3D_Flight_Simulation.py"))
+    app.session_state["df_full"] = frame
+    app.session_state["dataset"] = SimpleNamespace(version="trimmed")
+    app.run()
+    assert not app.exception and not reports
+    view = {"index": 25, "showRoute1": True, "showOcean": False}
+    app.session_state["trajectory_3d_component"] = {
+        "export_snapshot": {"dataset": "trimmed", "view": view}
+    }
+    app.run()
+    assert not app.exception
+    report, = reports
+    assert "Skipped 1 initial row" in report
+    data = json.loads(re.search(r'<script type="application/json">(.*?)</script>', report)[1])
+    assert data["initialState"] == {**view, "status": "paused"}
+    assert data["hasSecondary"] and len(data["rows"]) == 300
+    assert data["rows"][0]["Seconds elapsed"] == 0.010
+    assert data["rows"][-1]["Seconds elapsed"] == frame["Seconds elapsed"].max()
+    assert all("Seconds" not in row for row in data["rows"])
+    assert data["ocean"]["altitude_km"] == [0, 0, 0, 0]
+    for axis in ("longitude", "latitude"):
+        assert set(data["ocean"][axis]) == {frame[axis].iloc[1], frame[axis].iloc[-1]}
+
+
+def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path):
     from framework import trajectory_export
 
     reports = collect_documents(monkeypatch)
     page = ROOT / "pages" / "2_📈_Animated_Trajectory_2.py"
+    source = tmp_path / "route.csv"
+    source.write_text(
+        "% Time,Seconds,latitude,longitude\n"
+        "36181.801711,10,32,35\n36181.831711,0,33,36\n"
+        "36181.811711,99,31,34\n36181.811911,1,32,35\n"
+    )
 
     def unexpected_export(*args, **kwargs):
         raise AssertionError("Live trajectory invoked the offline builder")
 
     with monkeypatch.context() as inactive:
         inactive.setattr(trajectory_export, "export_trajectory", unexpected_export)
-        first = AppTest.from_file(str(page)).run()
-        second = AppTest.from_file(str(page)).run()
+        first = AppTest.from_file(str(page))
+        second = AppTest.from_file(str(page))
+        for app, start in ((first, 0.010), (second, 0.0)):
+            dataset = load_dataset(source, source.name, ["Seconds", "latitude", "longitude"],
+                                   seconds_range=(start, 0.030))
+            app.session_state["df_full"] = dataset.frame
+            app.run()
         first.slider[0].set_value(8)
         first.slider[1].set_value(23)
         first.slider[2].set_value(150)
@@ -243,14 +293,18 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch):
         assert len(app.get("plotly_chart")) == 1
 
     payloads = []
-    for report in reports:
-        assert "Route · 40 steps" in report
+    for app, report in zip((first, second), reports, strict=True):
         assert report.count('<section class="report-chart" data-renderer="renderTrajectory"') == 1
         assert '<p class="setting">' not in report
         assert "open-street-map" not in report
         assert "Plotly.newPlot" not in report
         payload = json.loads(re.search(r'<script type="application/json">(.*?)</script>', report)[1])
-        assert [sample[0] for sample in payload["route"]] == list(range(40))
+        spec = json.loads(app.get("plotly_chart")[0].proto.spec)
+        labels = [f"{row[0]:.3f} s" for row in payload["route"]]
+        assert spec["data"][2]["text"] == labels[:1]
+        assert [step["label"] for step in spec["layout"]["sliders"][0]["steps"]] == labels
+        assert [frame["data"][1]["text"][0] for frame in spec["frames"]] == labels
+        assert len({frame["name"] for frame in spec["frames"]}) == len(labels)
         assert payload["coast"]["rings"] and "Natural Earth" in payload["coast"]["source"]
         payloads.append(payload)
 
@@ -258,4 +312,5 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch):
     assert [tuple(payload[key] for key in keys) for payload in payloads] == [
         (8, 23, 150, True), (9, 16, 350, False),
     ]
-    assert payloads[0]["route"] == payloads[1]["route"]
+    assert payloads[0]["route"] == [[0.01, 31, 34], [0.01, 32, 35], [0.03, 33, 36]]
+    assert payloads[1]["route"] == [[0, 32, 35], *payloads[0]["route"]]

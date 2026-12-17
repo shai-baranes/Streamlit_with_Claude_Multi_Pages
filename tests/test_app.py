@@ -48,13 +48,30 @@ if real.session_state.get('visible', True):
     assert one.multiselect[0].value == ['b']
     assert two.multiselect[0].value == []
 
-@pytest.mark.parametrize('page', [p for p in (ROOT / 'pages').glob('*.py') if 'Animated_Trajectory' not in p.name])
-def test_pages_sample(page):
+@pytest.mark.parametrize('page', sorted((ROOT / 'pages').glob('*.py')))
+def test_pages_sample(page, monkeypatch):
     compile(page.read_text(encoding="utf-8"), str(page), "exec")
+    # AppTest creates a fresh component registry even when a prior export imported this module.
+    monkeypatch.delitem(sys.modules, 'framework.measured_chart', raising=False)
     app = AppTest.from_file(str(page))
     app.session_state['df_full'] = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
     app.run(timeout=30)
     assert not app.exception
+
+
+def test_animated_map_requires_loaded_elapsed_time_and_coordinates():
+    import pandas as pd
+
+    app = AppTest.from_file(str(ROOT / 'pages' / '2_📈_Animated_Trajectory_2.py')).run()
+    assert app.warning and not app.get('plotly_chart')
+    frame = pd.DataFrame({'Seconds': [0, 1], 'latitude': [32, 33], 'longitude': [34, 35]})
+    app.session_state['df_full'] = frame
+    app.run()
+    assert 'Seconds elapsed' in app.warning[0].value and not app.get('plotly_chart')
+    app.session_state['df_full'] = frame.assign(**{'Seconds elapsed': ['invalid', None]})
+    app.run()
+    assert not app.exception and 'No usable route positions' in app.info[0].value
+    assert not app.get('plotly_chart')
 
 def test_engineering_and_sales_gate():
     import pandas as pd
@@ -311,7 +328,9 @@ def test_header_only_dataset_has_explanation():
 
 def test_3d_flight_page_controls_and_missing_field_guidance():
     page = next((ROOT / 'pages').glob('*3D_Flight_Simulation.py'))
-    sample = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
+    sample = load_projection(
+        ROOT / 'synthetic_sales_data_real_header.csv', ['% Time', *ALWAYS_LOAD_COLUMNS]
+    )
     # Each AppTest owns a component registry, so reload the wrapper for this test runtime.
     sys.modules.pop('framework.trajectory_chart', None)
     app = AppTest.from_file(str(page))
@@ -323,6 +342,7 @@ def test_3d_flight_page_controls_and_missing_field_guidance():
     assert simulation['fps'] == 5
     assert simulation['maxDistance'] == 2000
     assert simulation['showRoute1'] and simulation['showRoute2']
+    assert simulation['showOcean']
     assert simulation['camera']['eye']['x'] == 1.55
 
     missing = AppTest.from_file(str(page))
@@ -331,10 +351,37 @@ def test_3d_flight_page_controls_and_missing_field_guidance():
     assert not missing.exception
     assert any('Altitude' in message.value for message in missing.warning)
 
+    legacy = AppTest.from_file(str(page))
+    legacy.session_state['df_full'] = sample.drop(columns=['Seconds elapsed', '% Time'])
+    legacy.run()
+    assert not legacy.exception
+    assert any('Seconds elapsed' in message.value for message in legacy.warning)
+    assert any('% Time' in message.value for message in legacy.info)
+    assert 'trajectory_3d_component' not in legacy.session_state
+
+
+def test_3d_flight_page_explains_insufficient_rows_after_startup():
+    import pandas as pd
+
+    page = next((ROOT / 'pages').glob('*3D_Flight_Simulation.py'))
+    sys.modules.pop('framework.trajectory_chart', None)
+    app = AppTest.from_file(str(page))
+    app.session_state['df_full'] = pd.DataFrame({
+        'Seconds elapsed': [0, 0, 0.01], 'longitude': [0, 34, 34],
+        'latitude': [32, 32, 32], 'Altitude': [100, 0, 100],
+    })
+    app.run()
+    assert not app.exception
+    assert any('Skipped 2 initial rows' in item.value for item in app.caption)
+    assert any('At least two valid trajectory records' in item.value for item in app.info)
+    assert 'trajectory_3d_component' not in app.session_state
+
 
 def test_3d_flight_page_resets_for_replaced_dataset():
     page = next((ROOT / 'pages').glob('*3D_Flight_Simulation.py'))
-    sample = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
+    sample = load_projection(
+        ROOT / 'synthetic_sales_data_real_header.csv', ['% Time', *ALWAYS_LOAD_COLUMNS]
+    )
     # Re-register the inline component in this independent AppTest runtime.
     sys.modules.pop('framework.trajectory_chart', None)
     app = AppTest.from_file(str(page))

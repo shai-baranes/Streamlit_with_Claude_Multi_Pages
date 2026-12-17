@@ -1,7 +1,8 @@
 """Interactive 3D playback for the active session's trajectory fields."""
 
+from framework.config import ELAPSED_COLUMN
 from framework.state import ui
-from framework.terrain import demonstration_terrain
+from framework.terrain import ocean_surface
 from framework.trajectory import (
     SECONDARY_TRAJECTORY_COLUMNS,
     missing_trajectory_columns,
@@ -28,9 +29,13 @@ if missing:
     st.warning(
         "This simulation requires these loaded fields: " + ", ".join(missing) + "."
     )
-    st.info(
-        "Return to Load CSV and include the missing fields, or load the bundled sample data."
-    )
+    if ELAPSED_COLUMN in missing:
+        st.info(
+            "On Load CSV, apply a file with numeric % Time as its first column to generate "
+            "Seconds elapsed, or select an existing Seconds elapsed field. Include the route coordinates."
+        )
+    else:
+        st.info("Return to Load CSV and include the missing route coordinates.")
     st.stop()
 
 prepared = prepare_trajectory(df_full, MAX_ANIMATION_FRAMES)
@@ -60,29 +65,30 @@ if secondary_present and len(secondary_present) != len(SECONDARY_TRAJECTORY_COLU
     )
 if prepared.invalid_rows:
     st.warning(
-        f"Ignored {prepared.invalid_rows:,} rows with missing, nonnumeric, or out-of-range coordinates."
+        f"Ignored {prepared.invalid_rows:,} rows with invalid elapsed time or coordinates."
+    )
+if prepared.startup_rows:
+    unit = "row" if prepared.startup_rows == 1 else "rows"
+    st.caption(
+        f"Skipped {prepared.startup_rows:,} initial {unit} with zero longitude, latitude, or altitude."
     )
 if len(trajectory) < 2:
     message = "At least two valid trajectory records are required for simulation."
+    if prepared.startup_rows:
+        message += " Playback starts when every aircraft has nonzero longitude, latitude, and altitude."
     st.info(message)
     st.stop(batch_skip=message)
 if prepared.reduced:
     st.caption(
         f"Playback uses {len(trajectory):,} evenly distributed frames from "
-        f"{prepared.source_rows:,} source rows to keep browser animation responsive."
+        f"{prepared.source_rows - prepared.invalid_rows - prepared.startup_rows:,} usable rows."
     )
-    # st.info(
-    #     f"Playback uses {len(trajectory):,} evenly distributed frames from "
-    #     f"{prepared.source_rows:,} source rows to keep browser animation responsive."
-    # )
 
 # Playback and Plotly interaction share one browser component, so frame updates cannot
 # remount the chart or replace a camera chosen with any of Plotly's manipulation modes.
-# Terrain generation and its on/off switch live in framework/terrain.py so this page
-# and the player stay unchanged when the demonstration layer is disabled.
 render_trajectory_player(
     trajectory,
-    terrain=demonstration_terrain(trajectory),
+    ocean=ocean_surface(trajectory),
     dataset_identity=identity,
     export_view=export_view,
 )

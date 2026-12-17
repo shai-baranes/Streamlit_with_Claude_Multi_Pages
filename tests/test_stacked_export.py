@@ -110,27 +110,25 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
         "36181.811911,3,on\n"
         "inf,4,off\n"
     )
-    dataset = data.load_dataset(source, source.name, ["Seconds", "Power"], seconds_range=(1, 5))
+    dataset = data.load_dataset(source, source.name, ["Seconds", "Power"], seconds_range=(0.010, 0.030))
     grids = []
-    reads = []
-    inspect_origin = data.inspect_report_time_origin
-
-    def inspect_once(*args):
-        reads.append(args[0])
-        return inspect_origin(*args)
+    def unexpected_scan(*args):
+        raise AssertionError("The loaded projection already has the original time reference")
 
     def capture_grid(frame, **kwargs):
         grids.append((frame.copy(), kwargs["gridOptions"]))
         return {"data": frame, "selected_rows": [{"_source_row": frame.iloc[0]["_source_row"]}]}
 
-    monkeypatch.setattr(data, "inspect_report_time_origin", inspect_once)
+    monkeypatch.setattr(data, "inspect_report_time_origin", unexpected_scan)
     monkeypatch.setattr(grid, "original_aggrid", capture_grid)
     monkeypatch.setattr(grid, "MAX_PREVIEW", 2)
     app = AppTest.from_file(str(PAGE))
     app.session_state["dataset"] = dataset
     app.session_state["df_full"] = dataset.frame
     app.run()
-    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(["Power"]).run()
+    picker = next(w for w in app.multiselect if w.label == "Select columns to display")
+    assert picker.options == ["Seconds", "Power"]
+    picker.set_value(["Power"]).run()
     assert not app.exception
     frame, options = grids[-1]
     assert list(frame) == ["_source_row", "Seconds elapsed", "Dt [ms]", "Power"]
@@ -139,7 +137,8 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
     assert [col["field"] for col in options["columnDefs"] if col.get("pinned") == "left"] == [
         "Seconds elapsed", "Dt [ms]"]
     assert options["defaultColDef"]["sortable"] is False
-    assert any("Skipped 1 rows" in warning.value for warning in app.warning)
+    # Invalid time readings are already outside the loader's elapsed interval.
+    assert not any("Skipped" in warning.value for warning in app.warning)
     assert app.dataframe[0].value["% Time"].tolist() == ["36181.811311"]
 
     next(w for w in app.selectbox if w.label == "View mode").select("Full").run()
@@ -149,7 +148,6 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
     assert first_page["Dt [ms]"].tolist() == ["-", "1"]
     next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
     assert grids[-1][0]["Dt [ms]"].tolist() == ["0", "20"]
-    assert reads == [source]
     assert not app.exception
 
 def test_column_moves_commit_only_a_complete_order_and_confirm_the_left_anchor(monkeypatch):

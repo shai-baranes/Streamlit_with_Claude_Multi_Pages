@@ -39,8 +39,9 @@ def AgGrid(data, *args, **kwargs):
             options['preSelectedRows'] = [index - start] if start <= index < start + len(data) else []
         kwargs['gridOptions'] = options
         controls.caption(f'Grid preview: source view rows {start + 1:,}–{start + len(data):,}. Change Grid page to inspect other rows.')
-    if page_context is not None:
+    # A page callback can capture the displayed slice without adding browser context.
+    if page_context is not None and (context := page_context(data, start)):
         options = dict(kwargs.get('gridOptions') or {})
-        options['context'] = {**options.get('context', {}), **page_context(data, start)}
+        options['context'] = {**options.get('context', {}), **context}
         kwargs['gridOptions'] = options
     return original_aggrid(data, *args, **kwargs)

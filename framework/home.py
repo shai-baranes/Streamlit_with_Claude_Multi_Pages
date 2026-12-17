@@ -4,7 +4,7 @@ import os
 import shutil
 import uuid
 import streamlit as st
-from framework.config import ALWAYS_LOAD_COLUMNS, MAX_UPLOAD_MB
+from framework.config import ALWAYS_LOAD_COLUMNS, ELAPSED_COLUMN, MAX_UPLOAD_MB
 from framework.data import (cleanup, stage_source, inspect_source, inspect_numeric_range,
                             load_dataset, session_directory)
 from framework.state import reset_controls
@@ -218,8 +218,9 @@ def render():
         defaults = [c for c in (active.selected if active and active.source == path else []) if c in options]
         seconds_profile = None
         seconds_error = None
-        if 'Seconds' in available:
-            profile_key = f'home:seconds-profile:{path.stem}'
+        interval_column = header.interval_column
+        if interval_column:
+            profile_key = f'home:time-profile:{interval_column}:{path}'
             if profile_key not in st.session_state:
                 try:
                     st.session_state[profile_key] = inspect_numeric_range(path, header=header)
@@ -238,18 +239,21 @@ def render():
                                  (seconds_profile.minimum, seconds_profile.maximum))
                 # Form batching applies the interval and column projection in one parse.
                 seconds_range = st.slider(
-                    'Seconds interval', min_value=seconds_profile.minimum,
+                    f'{interval_column} interval', min_value=seconds_profile.minimum,
                     max_value=seconds_profile.maximum, value=applied_range,
-                    step=seconds_profile.step, key=f'home:seconds:{path.stem}',
-                    help='Only rows whose numeric Seconds value is inside this inclusive interval are loaded.',
+                    step=seconds_profile.step, key=f'home:interval:{interval_column}:{path.stem}',
+                    format='%.3f' if interval_column == ELAPSED_COLUMN else None,
+                    help=('Seconds from the earliest valid % Time in the CSV. Both endpoints are included.'
+                          if seconds_profile.origin is not None else
+                          f'Load rows within this {interval_column} range, including both endpoints.'),
                 )
-                if seconds_profile.invalid_rows:
-                    st.caption(f'{seconds_profile.invalid_rows:,} rows with nonnumeric or missing Seconds values will be excluded.')
             elif seconds_profile:
                 seconds_range = (seconds_profile.minimum, seconds_profile.maximum)
-                st.caption(f'Only one numeric Seconds value is available: {seconds_profile.minimum:g}.')
+                st.caption(f'Only one numeric {interval_column} value is available: {seconds_profile.minimum:g}.')
             elif seconds_error:
                 st.warning(seconds_error)
+            if seconds_profile and seconds_profile.invalid_rows:
+                st.caption(f'{seconds_profile.invalid_rows:,} rows with invalid or missing {interval_column} values will be excluded.')
             extra = st.multiselect('Additional columns', options, default=defaults, key=f'home:extra:{path.stem}')
             st.session_state.setdefault('home:parquet-widget', st.session_state['home:parquet'])
             parquet = st.checkbox('Use experimental Parquet cache', key='home:parquet-widget',
@@ -264,7 +268,8 @@ def render():
         if apply or (auto_apply and fixed):
             try:
                 candidate = load_dataset(path, st.session_state.get('pending_name', active.name if active else 'CSV'),
-                                         [*fixed, *extra], parquet, seconds_range, header)
+                                         [*fixed, *extra], parquet, seconds_range, header,
+                                         seconds_profile.origin if seconds_profile else None)
                 check_cancelled()  # A terminated session must not publish a late parse result.
                 # Commit only after parsing succeeds; a failed import leaves the old view usable.
                 reset_controls()

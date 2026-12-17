@@ -8,7 +8,7 @@ Run one Streamlit server and open it from multiple computers over a trusted LAN 
 |---|---|
 | Upload | Drag a CSV from Finder/File Explorer onto the highlighted drop zone, or use its Upload button; the selected filename is shown before column selection |
 | Fixed fields | All 29 fixed fields from `synthetic_sales_data.csv`, including four timeline-driven power states, when present |
-| Time projection | Inclusive `Seconds` interval selected before **Apply columns**, when numeric Seconds data is available |
+| Time projection | Select an inclusive `Seconds elapsed` interval before **Apply columns**. Legacy files can still use `Seconds`. |
 | Extra fields | Searchable multiselect, committed with **Apply columns** |
 | Data retention | Private source file and selected pandas projection per session |
 | Navigation | Data, shared sales filters, and page-specific selections survive page switches |
@@ -16,7 +16,7 @@ Run one Streamlit server and open it from multiple computers over a trusted LAN 
 | Criteria Verification | Run reusable assertion suites against the whole CSV in recorded order and download a report with verdicts and evidence |
 | Sales pages | Existing calculations; missing-schema guidance instead of missing-column errors |
 | Chart point measurements | Shared-X and normalized charts show signed X/Y deltas inline and in full screen; time deltas default to milliseconds |
-| 3D flight simulation | Two adjacent, differently colored aircraft routes share the sample `Seconds` timeline; an adjustable distance limit adds a pink warning sleeve; an optional deterministic terrain surface demonstrates elevation changes |
+| 3D flight simulation | Two aircraft share the `Seconds elapsed` timeline above a light-blue ocean. An adjustable distance limit adds a pink warning sleeve. |
 | Rendering | Generic table defaults to 200 rows; previews capped at 1,000; engineering charts capped at 10,000 points per trace |
 | Export | Explicit preparation; engineering export includes all filtered rows of the selected display fields |
 | Parquet | Experimental session-private cache; opt-in, automatic conversion disabled |
@@ -105,14 +105,22 @@ the chart. Grouped statistics use all rows in the exported projection.
 The file contains every loaded row and column, including fields hidden in
 the current view. The interactive payload, including preconverted chart X values,
 defaults to a 32 MiB limit. If it exceeds the limit, load fewer columns or
-narrow the Seconds interval on the CSV loader page and export again.
+narrow the time interval on the CSV loader page and export again.
 
 ### Play an animated trajectory offline
 
-On **Animated Trajectory 2**, set the zoom, marker size, frame duration, and
+**Animated Trajectory 2** plots the loaded `latitude` and `longitude` in
+`Seconds elapsed` order. Load a CSV with a leading `% Time` field or a supplied
+`Seconds elapsed` column. Narrowing the interval preserves the original times.
+The map skips invalid readings and leading (0, 0) positions. It shows up to
+120 positions, including both endpoints, to keep the animation responsive.
+The current marker and slider show elapsed seconds to three decimal places.
+Frame duration controls playback speed independently of recorded time.
+
+Set the zoom, marker size, frame duration, and
 sample visibility, then click **Export page as HTML** and **Download HTML**.
 The file opens at the first sample with those settings. Use **Play** and
-**Pause**, or drag **Step** to inspect a sample. Playback stops at the final
+**Pause**, or drag **Seconds elapsed** to inspect a sample. Playback stops at the final
 sample. Click **Play** again to start over. Drag the map to pan, scroll over it
 to zoom, or use the arrow and plus/minus keys when the map is focused. Hover
 over the current marker or a visible sample to see its time and coordinates.
@@ -121,7 +129,22 @@ The offline map embeds Natural Earth 1:10m land polygons clipped to
 31.5–37.5°E and 29.5–36°N around the eastern Mediterranean route. Level 9
 fits the route to the browser viewport. [Natural Earth land data](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/)
 
-### Export a 3D flight simulation
+### Play and export a 3D flight simulation
+
+The simulation uses **Seconds elapsed** for both aircraft and displays time
+to the millisecond in the live player and exported HTML. Load a report with
+`% Time` as its first field or a file containing a numeric `Seconds elapsed`
+column. The legacy `Seconds` field alone cannot drive playback.
+
+Playback begins at the first valid sample where each aircraft has nonzero
+longitude, latitude and altitude. The simulation shows how many initial rows
+it skipped and preserves the file's elapsed time. Later zero coordinates
+are valid, including a landing at sea level. At least two samples must remain.
+
+Use **Ocean** to toggle the translucent light-blue plane at 0 m. The first
+and last displayed positions of Flight object 1 define opposite corners.
+If the endpoints share a latitude or longitude, a narrow strip keeps the
+surface visible. Reset restores the ocean and returns to the first retained frame.
 
 On **3D Flight Simulation**, click **Export page as HTML** in the player and
 then **Download HTML**. The file opens paused at the captured frame, with
@@ -129,7 +152,7 @@ the same camera, playback rate, visible layers, and warning distance. Use
 **Play** to continue or **Reset** to return to the start. Scrubbing, camera
 controls, and the aircraft separation warning work offline in a
 WebGL-capable browser. The file includes the flight coordinates for up to
-300 playback frames and the terrain grid when available.
+300 playback frames and the four corners of the ocean surface when available.
 
 ## Verify CSV criteria
 
@@ -541,7 +564,7 @@ python3 -m venv .venv
 | Argument | Accepted value | Default | Behavior |
 |---|---|---|---|
 | `CSV_PATH` (positional) | Server-local `.csv` path | None | Privately stage the file in each new session; wait for Apply columns. |
-| `--csv_file PATH` | Server-local `.csv` path | None | Automatically apply the always-loaded columns and the full numeric Seconds interval once per new session. The form stays visible. Cannot be combined with positional CSV_PATH. |
+| `--csv_file PATH` | Server-local `.csv` path | None | Automatically apply the always-loaded columns and the full available time interval once per new session. The form stays visible. Cannot be combined with positional CSV_PATH. |
 | `--all-columns` | Flag | Off | Use every column in each CSV's header as an always-loaded column. Works without a startup CSV. |
 | `--export-pages-html` | Flag | Off | Requires a startup CSV. Export supported pages once after successful import into `streamlit_pages` beside the CSV. |
 | `--parquet true\|false` | `true` or `false`, case-insensitive | `false` | Set the initial experimental Parquet checkbox value, including automatic loading. Users may change it afterward. Works without a startup CSV. |
@@ -576,10 +599,17 @@ macOS examples:
 
 `--csv_file` uses the same validation, limits, and atomic commit as Apply columns.
 By default, available fields from `framework.config.ALWAYS_LOAD_COLUMNS` load automatically.
-Select additional fields and press Apply columns
-for later changes. The Seconds slider initially spans the numeric minimum through maximum;
-rows with invalid/missing Seconds are excluded when an interval is available. Without a usable
-numeric interval, no time filter is applied. If no fixed fields exist, select additional columns
+Select additional fields and press **Apply columns** for later changes.
+
+The **Seconds elapsed interval** slider starts at zero for reports with `% Time`.
+Its upper bound is the latest valid reading minus the earliest one, rounded to
+milliseconds. Both endpoints are included. Narrowing the interval keeps the
+original zero. A supplied `Seconds elapsed` column takes precedence and uses
+its own range. Files with neither field retain the legacy **Seconds interval**
+control. A valid interval excludes missing or invalid time readings. If no
+valid range exists, the loader keeps all rows.
+
+If no fixed fields exist, select additional columns
 and apply manually. Parquet remains experimental, session-private, and falls back to CSV on
 cache failure. The checkbox preference survives navigation and later uploads/sample selection;
 those later sources still require Apply. Clear dataset empties the session without reloading the
@@ -587,7 +617,7 @@ startup file. A new browser session receives its own private startup copy and in
 
 `--all-columns` uses each CSV's header order for every session and file served by that process.
 Named startup files and client-script uploads apply automatically. Positional files, browser
-uploads, and samples still require **Apply columns**. Seconds and Parquet controls remain
+uploads, and samples still require **Apply columns**. Time interval and Parquet controls remain
 available. Loading more columns can reach the existing memory limits sooner.
 
 ### Direct Streamlit application arguments
@@ -607,8 +637,8 @@ Application arguments must follow Streamlit's `--` separator:
 | Application argument | Default | Behavior |
 |---|---|---|
 | `CSV_PATH` | None | Stage privately and wait for Apply columns. |
-| `--csv_file PATH` | None | Auto-apply always-loaded columns and the full Seconds interval. The form stays visible. |
-| `--all-columns` | Off | Treat every column in each CSV as always loaded, with normal Seconds filtering and Apply behavior. |
+| `--csv_file PATH` | None | Auto-apply always-loaded columns and the full available time interval. The form stays visible. |
+| `--all-columns` | Off | Treat every column in each CSV as always loaded, with normal time filtering and Apply behavior. |
 | `--export-pages-html` | Off | Pass after Streamlit's `--` with a startup CSV. Export supported pages once after successful import into `streamlit_pages` beside the CSV. |
 | `--parquet true\|false` | `false` | Initial session checkbox/cache setting; accepted case-insensitively. |
 | `--load-all` | Off | Requires positional CSV_PATH; loads every row and column and hides the projection form for that source. Cannot be combined with --csv_file and is not a run_server.py option. |
@@ -624,7 +654,7 @@ streamlit run "Load CSV.py" -- --csv_file "/absolute/path/to/file.csv" --export-
 ```
 
 The batch starts once per launch after the first successful import of the
-startup CSV. With a positional path, select columns and a Seconds interval,
+startup CSV. With a positional path, select columns and a time interval,
 then click **Apply columns**. With `--csv_file`, opening a browser session
 starts the normal automatic import when the projection is available. Direct
 launches with `--load-all` import the entire file.
@@ -683,8 +713,8 @@ The CLI path has the following behavior:
 - Only one startup file is accepted. Quote paths containing spaces.
 - The file goes through the same header, structure, upload-size, projection, and memory validation used for browser uploads.
 - Each new browser session receives its own private copy. The original CSV is never changed or deleted by the dashboard.
-- A positional path stages the always-loaded fields. With `--csv_file`, those fields are applied automatically using the full Seconds interval. In the default fixed-column mode, the user may select additional fields and then press **Apply columns**, just as with a dragged file.
-- With the direct Streamlit command and application argument `--load-all`, the local browser session immediately loads every column and every row from the supplied CSV. The `Seconds` interval and projection form are omitted for that source. The flag must appear after Streamlit's `--` separator and requires the CSV path. It is intentionally not a `run_server.py` option; Parquet defaults to false unless explicitly enabled with `--parquet true`, and does not change later browser uploads or explicit sample loading.
+- A positional path stages the always-loaded fields. With `--csv_file`, those fields are applied automatically using the full available time interval. In the default fixed-column mode, the user may select additional fields and then press **Apply columns**, just as with a dragged file.
+- With the direct Streamlit command and application argument `--load-all`, the local browser session immediately loads every column and every row from the supplied CSV. The time interval and projection form are omitted for that source. The flag must appear after Streamlit's `--` separator and requires the CSV path. It is intentionally not a `run_server.py` option; Parquet defaults to false unless explicitly enabled with `--parquet true`, and does not change later browser uploads or explicit sample loading.
 - A later browser upload replaces the staged file only in that browser session.
 - **Clear dataset** leaves the current session empty instead of immediately staging the CLI file again. A new browser session still receives the startup file.
 - An invalid CLI path stops `run_server.py` with a command-line error. A CSV that fails content validation produces an in-app warning while leaving browser upload available.
@@ -760,7 +790,7 @@ Keep both client scripts together on the Windows machine. Run either command:
 
 The script opens a single-use link in the default browser after validation. Browser settings
 determine whether it opens in a tab or window. The link expires after 10 minutes and creates an
-independent session that applies the always-loaded columns over the full Seconds range. The projection
+independent session that applies the always-loaded columns over the full available time range. The projection
 form stays available for adjustments. Run the script again if the link expires or the session
 is lost after it was claimed. With `--admin` enabled, the browser session appears in the
 loopback administration console once it connects. Pending uploads have no dashboard session.
@@ -837,13 +867,22 @@ Set environment variables before starting the process. Service environments must
 | `DASHBOARD_MAX_PROCESS_MB` | 24576 | Ingestion admission/working-memory ceiling for the server process |
 | `DASHBOARD_MAX_PREVIEW` | 1000 | Maximum table/grid preview rows |
 | `DASHBOARD_MAX_POINTS` | 10000 | Engineering chart points per trace |
-| `DASHBOARD_MAX_INTERACTIVE_EXPORT_MB` | 32 | Encoded data limit in MiB for interactive Seconds, Pivot Tables, and Explorer HTML exports |
+| `DASHBOARD_MAX_INTERACTIVE_EXPORT_MB` | 32 | Size limit in MiB for Seconds SVG images and interactive Seconds, Pivot Tables, and Explorer HTML exports |
 | `DASHBOARD_TTL_SECONDS` | 86400 | Idle private-source expiry |
 | `DASHBOARD_DATA_DIR` | OS temp / engineering-dashboard | Private session directories |
 
 Edit `ALWAYS_LOAD_COLUMNS` in `framework/config.py` to change the fixed list. Exact field names are preserved and matched case-sensitively. Missing fixed fields are reported and skipped. CSV input is UTF-8 (optional BOM), comma-delimited, with one nonempty, unique header row. No hierarchical-header or automatic delimiter detection is performed. Row widths and quoting are validated in one streaming pass on upload, because projected pandas reads can otherwise hide malformed extra fields.
 
 A CSV can start with consecutive metadata lines beginning with `%`. For an operational report, the column row starts with `% Time`. This row can also be the first line of the file. The dashboard always loads the first `% Time` field as text and preserves its spelling and spacing. All subsequent names come from the file. Available fixed fields still load automatically, and other fields appear under **Additional columns**. Quote any other first field name that begins with `%`.
+
+For these reports, the dashboard adds a numeric **Seconds elapsed** column to
+the loaded DataFrame (`df_full`). It measures seconds from the earliest valid
+`% Time` in the entire CSV, rounded to the nearest millisecond. Changing the
+interval keeps the same zero. Unfiltered imports leave invalid readings blank.
+The column appears in the preview and is available for analysis in Engineering
+Explorer. Stacked Values Enhanced Seconds keeps it pinned and excludes it from
+the signal picker. The CSV stays unchanged, and a selected source column with
+the same name keeps its original values.
 
 Example operational CSV with two illustrative measurement columns and a placeholder time value:
 
@@ -919,6 +958,14 @@ The pinned **Dt [ms]** column shows the gap between consecutive displayed
 events, with a dash on the first event. Both columns display millisecond
 resolution. Timestamp precision is retained during subtraction. Events stay
 in chronological order and rows without a valid reading are omitted.
+
+To save a vector image from the live page, choose **Prepare SVG export** and
+then **Download SVG**. `Stacked-Values.svg` includes the header and all rows
+on the current **Grid page**, including those reached by scrolling. It keeps
+the displayed column order, timing values, and yellow change highlights.
+Column widths expand to fit the content. Controls, metadata, and the source
+row preview are omitted. For a shorter image to use on a slide, narrow the
+filters before exporting. The image opens offline.
 
 The downloaded HTML opens with the current ordered columns, stacking mode,
 exclusions, and selected source row. Use **Preset** to switch saved views.

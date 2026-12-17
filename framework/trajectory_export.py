@@ -2,14 +2,16 @@
 import json
 from pathlib import Path
 
+from framework.config import ELAPSED_COLUMN
+
 
 def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, show_points):
-    """Export a frame with Time, Latitude and Longitude columns."""
+    """Use the live map's ordered samples and original elapsed time reference."""
     assets = Path(__file__).parent
 
     def payload():
         return json.dumps({
-            "route": list(samples[["Time", "Latitude", "Longitude"]].itertuples(index=False, name=None)),
+            "route": list(samples[[ELAPSED_COLUMN, "latitude", "longitude"]].itertuples(index=False, name=None)),
             "coast": json.loads((assets / "trajectory_coastline.json").read_text(encoding="utf-8")),
             "zoom": zoom,
             "markerSize": marker_size,
@@ -37,7 +39,7 @@ def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, sho
         <div class="trajectory-playback">
           <button type="button" data-control="play">Play</button>
           <button type="button" data-control="pause">Pause</button>
-          <label>Step <span class="trajectory-value" aria-hidden="true"></span>
+          <label>Seconds elapsed <span class="trajectory-value" aria-hidden="true"></span>
             <input data-control="step" type="range" min="0" step="1" value="0">
           </label>
         </div>

@@ -41,7 +41,7 @@ def test_sampling_boundaries_original_order_and_missing_columns(tmp_path):
                      "% Report details\n%  Time ,Seconds\n90000,100\n90000.009,101\n"
                      "90000.020,102\n90000.040,103\n90000.039,104\n90000.039,105\n"
                      "bad,106\n90000.068,107\n90000.077,108\n",
-                     ["Seconds"], (100, 102))
+                     ["Seconds"], (0, 0.020))
     run = verify(active, STARTER, chunk_rows=2)
     cadence, power = run.results
     assert cadence.status == FAIL and power.status == BLOCKED
@@ -727,7 +727,7 @@ def test_verification_page_draft_save_and_private_results(tmp_path, monkeypatch)
 
     monkeypatch.setattr(criteria, "verify", count_scan)
     source = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n0.02,2\n",
-                     ["Seconds"], (0, 1))
+                     ["Seconds"], (0, 0.010))
     app = AppTest.from_file(str(PAGE))
     app.session_state["dataset"] = source
     app.run()
@@ -820,7 +820,7 @@ def test_custom_criterion_across_chunks_and_projection(tmp_path):
         tmp_path,
         "% Report details\n% Time,Seconds,Power_1,Note\n0,0,OFF,001\n0.01,1, off ,002\n"
         "0.04,2,ON,NA\n0.05,3,ON,\n",
-        ["Seconds"], (0, 1),
+        ["Seconds"], (0, 0.010),
     )
     rule = custom_rule(
         "len(dt_ms) > 0 and invalid == 0",

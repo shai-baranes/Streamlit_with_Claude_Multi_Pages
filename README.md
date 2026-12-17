@@ -13,7 +13,7 @@
 | Argument | Accepted value | Default | Behavior |
 |---|---|---|---|
 | `CSV_PATH` (positional) | Server-local `.csv` path | None | Privately stage the file in each new session; wait for Apply columns. |
-| `--csv_file PATH` | Server-local `.csv` path | None | Automatically apply the always-loaded columns and the full numeric Seconds interval once per new session. The form stays visible. Cannot be combined with positional CSV_PATH. |
+| `--csv_file PATH` | Server-local `.csv` path | None | Automatically apply the always-loaded columns and the full available time interval once per new session. The form stays visible. Cannot be combined with positional CSV_PATH. |
 | `--all-columns` | Flag | Off | Use every column in each CSV's header as an always-loaded column. Works without a startup CSV. |
 | `--export-pages-html` | Flag | Off | Requires a startup CSV. Export supported pages once after successful import into `streamlit_pages` beside the CSV. |
 | `--parquet true\|false` | `true` or `false`, case-insensitive | `false` | Set the initial experimental Parquet checkbox value, including automatic loading. Users may change it afterward. Works without a startup CSV. |
@@ -48,10 +48,17 @@ macOS examples:
 
 `--csv_file` uses the same validation, limits, and atomic commit as Apply columns.
 By default, available fields from `framework.config.ALWAYS_LOAD_COLUMNS` load automatically.
-Select additional fields and press Apply columns
-for later changes. The Seconds slider initially spans the numeric minimum through maximum;
-rows with invalid/missing Seconds are excluded when an interval is available. Without a usable
-numeric interval, no time filter is applied. If no fixed fields exist, select additional columns
+Select additional fields and press **Apply columns** for later changes.
+
+The **Seconds elapsed interval** slider starts at zero for reports with `% Time`.
+Its upper bound is the latest valid reading minus the earliest one, rounded to
+milliseconds. Both endpoints are included. Narrowing the interval keeps the
+original zero. A supplied `Seconds elapsed` column takes precedence and uses
+its own range. Files with neither field retain the legacy **Seconds interval**
+control. A valid interval excludes missing or invalid time readings. If no
+valid range exists, the loader keeps all rows.
+
+If no fixed fields exist, select additional columns
 and apply manually. Parquet remains experimental, session-private, and falls back to CSV on
 cache failure. The checkbox preference survives navigation and later uploads/sample selection;
 those later sources still require Apply. Clear dataset empties the session without reloading the
@@ -59,7 +66,7 @@ startup file. A new browser session receives its own private startup copy and in
 
 `--all-columns` uses each CSV's header order for every session and file served by that process.
 Named startup files and client-script uploads apply automatically. Positional files, browser
-uploads, and samples still require **Apply columns**. Seconds and Parquet controls remain
+uploads, and samples still require **Apply columns**. Time interval and Parquet controls remain
 available. Loading more columns can reach the existing memory limits sooner.
 
 ### Direct Streamlit application arguments
@@ -79,8 +86,8 @@ Application arguments must follow Streamlit's `--` separator:
 | Application argument | Default | Behavior |
 |---|---|---|
 | `CSV_PATH` | None | Stage privately and wait for Apply columns. |
-| `--csv_file PATH` | None | Auto-apply always-loaded columns and the full Seconds interval. The form stays visible. |
-| `--all-columns` | Off | Treat every column in each CSV as always loaded, with normal Seconds filtering and Apply behavior. |
+| `--csv_file PATH` | None | Auto-apply always-loaded columns and the full available time interval. The form stays visible. |
+| `--all-columns` | Off | Treat every column in each CSV as always loaded, with normal time filtering and Apply behavior. |
 | `--export-pages-html` | Off | Pass after Streamlit's `--` with a startup CSV. Export supported pages once after successful import into `streamlit_pages` beside the CSV. |
 | `--parquet true\|false` | `false` | Initial session checkbox/cache setting; accepted case-insensitively. |
 | `--load-all` | Off | Requires positional CSV_PATH; loads every row and column and hides the projection form for that source. Cannot be combined with --csv_file and is not a run_server.py option. |
@@ -96,7 +103,7 @@ streamlit run "Load CSV.py" -- --csv_file "/absolute/path/to/file.csv" --export-
 ```
 
 The batch starts once per launch after the first successful import of the
-startup CSV. With a positional path, select columns and a Seconds interval,
+startup CSV. With a positional path, select columns and a time interval,
 then click **Apply columns**. With `--csv_file`, opening a browser session
 starts the normal automatic import when the projection is available. Direct
 launches with `--load-all` import the entire file.
@@ -177,7 +184,7 @@ Keep both client scripts together on the Windows machine. Run either command:
 
 The script opens a single-use link in the default browser after validation. Browser settings
 determine whether it opens in a tab or window. The link expires after 10 minutes and creates an
-independent session that applies the always-loaded columns over the full Seconds range. The projection
+independent session that applies the always-loaded columns over the full available time range. The projection
 form stays available for adjustments. Run the script again if the link expires or the session
 is lost after it was claimed. With `--admin` enabled, the browser session appears in the
 loopback administration console once it connects. Pending uploads have no dashboard session.

@@ -6,7 +6,11 @@ import pandas as pd
 import streamlit as st
 
 from framework.state import current_html_export
-from framework.trajectory import trajectory_separation_meters
+from framework.trajectory import (
+    SECONDARY_TRAJECTORY_COLUMNS,
+    TRAJECTORY_COLUMNS,
+    trajectory_separation_meters,
+)
 
 
 DEFAULT_CAMERA = {"eye": {"x": 1.55, "y": -1.65, "z": 1.1}}
@@ -49,8 +53,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
   player.state.maxDistance = Math.max(Number(player.state.maxDistance) || 2000, 100)
   player.state.showRoute1 = player.state.showRoute1 !== false
   player.state.showRoute2 = player.state.showRoute2 !== false
-  // Terrain participates in the same visibility guard only when the backend supplied it.
-  player.state.showTerrain = data.terrain ? player.state.showTerrain !== false : false
+  // Ocean participates in the same visibility guard only when the backend supplied it.
+  player.state.showOcean = data.ocean ? player.state.showOcean !== false : false
   player.state.dragMode = player.state.dragMode === false ? false : (player.state.dragMode || "orbit")
   player.state.camera = player.state.camera || data.defaultCamera
 
@@ -69,8 +73,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
   const route1Toggle = parentElement.querySelector("#trajectory-route-1")
   const route2Toggle = parentElement.querySelector("#trajectory-route-2")
   const route2Label = parentElement.querySelector("#trajectory-route-2-label")
-  const terrainToggle = parentElement.querySelector("#trajectory-terrain")
-  const terrainLabel = parentElement.querySelector("#trajectory-terrain-label")
+  const oceanToggle = parentElement.querySelector("#trajectory-ocean")
+  const oceanLabel = parentElement.querySelector("#trajectory-ocean-label")
   const playButton = parentElement.querySelector("#trajectory-play")
   const pauseButton = parentElement.querySelector("#trajectory-pause")
   const resetButton = parentElement.querySelector("#trajectory-reset")
@@ -90,13 +94,14 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     const current = rows[player.state.index]
     const ratio = lastIndex ? player.state.index / lastIndex : 0
     status.textContent = player.state.status[0].toUpperCase() + player.state.status.slice(1)
-    elapsed.textContent = `${current.Seconds.toFixed(1)} s`
+    const elapsedText = `${current["Seconds elapsed"].toFixed(3)} s`
+    elapsed.textContent = elapsedText
     altitude.textContent = `${Math.round(current.Altitude).toLocaleString()} m`
     position.textContent = `${current.latitude.toFixed(4)}, ${current.longitude.toFixed(4)}`
     frame.textContent = `${(player.state.index + 1).toLocaleString()} / ${rows.length.toLocaleString()}`
     progress.max = String(lastIndex)
     progress.value = String(player.state.index)
-    progressText.textContent = `Trajectory progress: ${(ratio * 100).toFixed(1)}% (${current.Seconds.toFixed(1)} Seconds)`
+    progressText.textContent = `Trajectory progress: ${(ratio * 100).toFixed(1)}% (${elapsedText} elapsed)`
     fps.value = String(player.state.fps)
     distanceControl.hidden = !hasSecondary
     if (hasSecondary) {
@@ -117,8 +122,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     route1Toggle.checked = player.state.showRoute1
     route2Toggle.checked = player.state.showRoute2
     route2Label.hidden = !hasSecondary
-    terrainToggle.checked = player.state.showTerrain
-    terrainLabel.hidden = !data.terrain
+    oceanToggle.checked = player.state.showOcean
+    oceanLabel.hidden = !data.ocean
     // Separate controls keep both actions immediately available during Plotly updates.
     playButton.classList.toggle("is-active", playing)
     pauseButton.classList.toggle("is-active", paused)
@@ -130,15 +135,15 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     const achieved = rows.slice(0, player.state.index + 1)
     const current = rows[player.state.index]
     const traces = []
-    if (data.terrain && player.state.showTerrain) {
-      // The optional surface is generated in framework/terrain.py and remains static during playback.
+    if (data.ocean && player.state.showOcean) {
+      // Two triangles share a diagonal and stay at sea level throughout playback.
       traces.push({
-        type: "surface", name: "Demonstration terrain", showlegend: true,
-        x: data.terrain.longitude, y: data.terrain.latitude, z: data.terrain.altitude_km,
-        surfacecolor: data.terrain.altitude_km,
-        colorscale: [[0, "#315f3b"], [0.35, "#6f8f4d"], [0.68, "#a58b5b"], [1, "#d6c6a2"]],
-        opacity: 0.78, showscale: false,
-        hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Terrain elevation=%{z:.3f} km<extra></extra>",
+        type: "mesh3d", name: "Ocean", showlegend: true,
+        x: data.ocean.longitude, y: data.ocean.latitude, z: data.ocean.altitude_km,
+        i: [0, 0], j: [1, 2], k: [2, 3],
+        color: "#87CEEB", opacity: 0.55, flatshading: true,
+        lighting: {ambient: 1, diffuse: 0, specular: 0},
+        hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Sea level (0 m)<extra></extra>",
       })
     }
     if (player.state.showRoute1) {
@@ -163,12 +168,12 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
         x: [current.longitude], y: [current.latitude], z: [current.Altitude / 1000],
         marker: {color: "#dc2626", size: 8, symbol: "diamond", line: {color: "#ffffff", width: 2}},
         text: ["✈"], textfont: {color: "#991b1b", size: 16}, textposition: "top center",
-        customdata: [[current.Seconds, current.Altitude]],
-        hovertemplate: "Seconds=%{customdata[0]:.1f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
+        customdata: [[current["Seconds elapsed"], current.Altitude]],
+        hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
       })
     }
     if (hasSecondary && player.state.showRoute2) {
-      // The second aircraft uses the same frame index and Seconds value as route 1.
+      // The second aircraft uses the same frame index and elapsed time as route 1.
       traces.push(
         {
           type: "scatter3d", mode: "lines", name: "Complete route 2",
@@ -194,8 +199,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
           x: [current.longitude_2], y: [current.latitude_2], z: [current.altitude_2 / 1000],
           marker: {color: "#f59e0b", size: 8, symbol: "diamond", line: {color: "#ffffff", width: 2}},
           text: ["✈"], textfont: {color: "#b45309", size: 16}, textposition: "top center",
-          customdata: [[current.Seconds, current.altitude_2]],
-          hovertemplate: "Seconds=%{customdata[0]:.1f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
+          customdata: [[current["Seconds elapsed"], current.altitude_2]],
+          hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
         },
       )
       if (player.state.showRoute1 && current.distance_m > player.state.maxDistance) {
@@ -345,7 +350,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     resetButton.classList.remove("reset-feedback")
     void resetButton.offsetWidth
     resetButton.classList.add("reset-feedback")
-    player.state = {index: 0, status: "stopped", fps: 5, maxDistance: 2000, showRoute1: true, showRoute2: true, showTerrain: Boolean(data.terrain), dragMode: "orbit", camera: data.defaultCamera}
+    player.state = {index: 0, status: "stopped", fps: 5, maxDistance: 2000, showRoute1: true, showRoute2: true, showOcean: Boolean(data.ocean), dragMode: "orbit", camera: data.defaultCamera}
     stopTimer(); renderMetrics(); await renderPlot()
     clearTimeout(player.resetTimer)
     // Delay the rerun-producing state save until the temporary gray feedback is visible.
@@ -370,7 +375,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     saveState()
   }
   route1Toggle.onchange = async () => {
-    if (!route1Toggle.checked && !(hasSecondary && route2Toggle.checked) && !(data.terrain && terrainToggle.checked)) {
+    if (!route1Toggle.checked && !(hasSecondary && route2Toggle.checked) && !(data.ocean && oceanToggle.checked)) {
       route1Toggle.checked = true
       return
     }
@@ -378,19 +383,19 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     renderMetrics(); await renderPlot(); saveState()
   }
   route2Toggle.onchange = async () => {
-    if (!route2Toggle.checked && !route1Toggle.checked && !(data.terrain && terrainToggle.checked)) {
+    if (!route2Toggle.checked && !route1Toggle.checked && !(data.ocean && oceanToggle.checked)) {
       route2Toggle.checked = true
       return
     }
     player.state.showRoute2 = route2Toggle.checked
     renderMetrics(); await renderPlot(); saveState()
   }
-  terrainToggle.onchange = async () => {
-    if (!terrainToggle.checked && !route1Toggle.checked && !(hasSecondary && route2Toggle.checked)) {
-      terrainToggle.checked = true
+  oceanToggle.onchange = async () => {
+    if (!oceanToggle.checked && !route1Toggle.checked && !(hasSecondary && route2Toggle.checked)) {
+      oceanToggle.checked = true
       return
     }
-    player.state.showTerrain = terrainToggle.checked
+    player.state.showOcean = oceanToggle.checked
     renderMetrics(); await renderPlot(); saveState()
   }
   progress.onpointerdown = () => {
@@ -450,17 +455,17 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
 _PLAYER_HTML = """
 <div class="trajectory-metrics">
   <div><span>Status</span><strong id="trajectory-status"></strong></div>
-  <div><span>Elapsed</span><strong id="trajectory-elapsed"></strong></div>
+  <div><span>Seconds elapsed</span><strong id="trajectory-elapsed"></strong></div>
   <div><span>Altitude</span><strong id="trajectory-altitude"></strong></div>
   <div><span>Position</span><strong id="trajectory-position"></strong></div>
   <div><span>Frame</span><strong id="trajectory-frame"></strong></div>
 </div>
 <div class="trajectory-graph-stage">
   <div id="trajectory-plot"></div>
-  <div class="trajectory-route-toggles" aria-label="Displayed flight curves">
+  <div class="trajectory-route-toggles" aria-label="Visible flight layers">
     <label><input id="trajectory-route-1" type="checkbox" checked /><span class="route-color route-one"></span>Flight object 1 curve</label>
     <label id="trajectory-route-2-label"><input id="trajectory-route-2" type="checkbox" checked /><span class="route-color route-two"></span>Flight object 2 curve</label>
-    <label id="trajectory-terrain-label" hidden><input id="trajectory-terrain" type="checkbox" checked /><span class="route-color terrain-object"></span>Terrain object</label>
+    <label id="trajectory-ocean-label" hidden><input id="trajectory-ocean" type="checkbox" checked /><span class="route-color ocean-object"></span>Ocean</label>
   </div>
   <div class="trajectory-fps-control">
     <label for="trajectory-fps">Playback rate (frames per second)</label>
@@ -494,8 +499,9 @@ _PLAYER_CSS = """
 .trajectory-fps-control { position: absolute; left: calc(4px + 1.5rem); bottom: 27.4rem; z-index: 101; display: grid; gap: .3rem; width: 9.5rem; padding: .5rem; border: 1px solid var(--st-border-color); border-radius: .5rem; background: var(--st-background-color, #fff); color: var(--st-text-color); font-size: .72rem; }
 .trajectory-route-toggles { position: absolute; top: 3.4rem; right: .5rem; z-index: 101; display: grid; gap: .35rem; padding: .5rem .65rem; border: 1px solid var(--st-border-color); border-radius: .5rem; background: var(--st-background-color, #fff); color: var(--st-text-color); font-size: .74rem; }
 .trajectory-route-toggles label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
+.trajectory-route-toggles label[hidden] { display: none; }
 .trajectory-route-toggles input { margin: 0; accent-color: var(--st-primary-color); }
-.route-color { width: .65rem; height: .65rem; border-radius: 50%; }.route-one { background: #2563eb; }.route-two { background: #7c3aed; }.terrain-object { border-radius: .15rem; background: #6f8f4d; }
+.route-color { width: .65rem; height: .65rem; border-radius: 50%; }.route-one { background: #2563eb; }.route-two { background: #7c3aed; }.ocean-object { border-radius: .15rem; background: #87CEEB; }
 .trajectory-fps-control select { width: 100%; padding: .3rem; border: 1px solid var(--st-border-color); border-radius: .35rem; background: var(--st-secondary-background-color); color: var(--st-text-color); cursor: pointer; }
 .trajectory-controls button { width: 5.4rem; min-width: 5.4rem; max-width: 5.4rem; height: 2.4rem; min-height: 2.4rem; padding: .25rem .2rem; border: 1px solid var(--st-border-color); border-radius: .5rem; background: var(--st-secondary-background-color); color: var(--st-text-color); cursor: pointer; font: inherit; font-size: .78rem; line-height: 1.1; white-space: nowrap; transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease, color .15s ease; }
 #trajectory-play.is-active { border-color: #15803d; background: #16a34a; color: white; box-shadow: 0 0 0 3px rgba(22, 163, 74, .24); }
@@ -552,7 +558,7 @@ def reset_trajectory_player(key: str = TRAJECTORY_COMPONENT_KEY) -> None:
             "maxDistance": DEFAULT_MAX_DISTANCE_METERS,
             "showRoute1": True,
             "showRoute2": True,
-            "showTerrain": True,
+            "showOcean": True,
             "dragMode": "orbit",
             "camera": DEFAULT_CAMERA,
         }
@@ -573,7 +579,7 @@ def flight_export_view(dataset_identity: str, key: str = TRAJECTORY_COMPONENT_KE
 def render_trajectory_player(
     route: pd.DataFrame,
     *,
-    terrain: dict | None = None,
+    ocean: dict | None = None,
     dataset_identity: str | None = None,
     export_view: dict | None = None,
     key: str = TRAJECTORY_COMPONENT_KEY,
@@ -592,6 +598,7 @@ def render_trajectory_player(
             "maxDistance": DEFAULT_MAX_DISTANCE_METERS,
             "showRoute1": True,
             "showRoute2": True,
+            "showOcean": True,
             "dragMode": "orbit",
             "camera": DEFAULT_CAMERA,
         }
@@ -600,19 +607,18 @@ def render_trajectory_player(
         # Headless runs have no browser snapshot and start from the fresh player state.
         export_view = simulation
     # JSON normalization converts pandas and NumPy scalar values for the frontend.
-    secondary_columns = ["longitude_2", "latitude_2", "altitude_2"]
-    has_secondary = all(column in route.columns for column in secondary_columns)
-    selected_columns = ["Seconds", "longitude", "latitude", "Altitude"]
+    has_secondary = all(column in route.columns for column in SECONDARY_TRAJECTORY_COLUMNS)
+    selected_columns = list(TRAJECTORY_COLUMNS)
     if has_secondary:
         route = route.copy()
         route["distance_m"] = trajectory_separation_meters(route)
-        selected_columns.extend(secondary_columns)
+        selected_columns.extend(SECONDARY_TRAJECTORY_COLUMNS)
         selected_columns.append("distance_m")
     rows = json.loads(route[selected_columns].to_json(orient="records"))
     data = {
         "rows": rows,
         "hasSecondary": has_secondary,
-        "terrain": terrain,
+        "ocean": ocean,
         "initialState": simulation if export_view is None else export_view,
         "defaultCamera": DEFAULT_CAMERA,
         "datasetIdentity": dataset_identity,
@@ -630,8 +636,8 @@ def render_trajectory_player(
     )
 
     if report is not None and export_view is not None:
-        # Reuse the bounded rows and terrain prepared for the live mount.
-        export_data = {name: data[name] for name in ("rows", "hasSecondary", "terrain", "defaultCamera")}
+        # Reuse the bounded rows and ocean prepared for the live mount.
+        export_data = {name: data[name] for name in ("rows", "hasSecondary", "ocean", "defaultCamera")}
         export_data["initialState"] = {**export_view, "status": "paused"}
         report.component(
             "renderFlightPlayer", export_data, html=_PLAYER_HTML,

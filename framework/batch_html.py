@@ -99,6 +99,8 @@ def start_batch(source, dataset):
         header = getattr(dataset, "header", None)
         settings = {
             "name": dataset.name, "columns": dataset.selected, "range": dataset.seconds_range,
+            "interval_column": header.interval_column if header else None,
+            "report_time_origin": dataset.frame.attrs.get("report_time_origin") if header else None,
             "rows": len(dataset.frame), "output": str(folder),
             "csv_metadata": header.preamble.entries if header is not None else (),
             "version_caption": application_version_caption(),
@@ -159,12 +161,14 @@ def _checkpoint(work, settings, state, *, complete=False):
     atomic_text(work / "state.json", json.dumps(state))
     status = "HTML batch complete" if complete else "Exporting HTML"
     counts = f'{len(state["outcomes"])} of {len(settings["pages"])} pages processed'
+    interval = settings["range"]
+    bounds = f"{interval[0]} to {interval[1]}" if interval is not None else "all rows"
     lines = [
         f"{status} · {counts}",
         f'CSV: {settings["name"]}',
         f'Rows: {settings["rows"]:,}',
         "Columns: " + ", ".join(settings["columns"]),
-        f'Seconds interval: {settings["range"] if settings["range"] is not None else "all rows"}',
+        f'{settings["interval_column"] or "Time"} interval: {bounds}',
         settings["version_caption"],
         "",
         "CSV metadata:",
@@ -248,7 +252,8 @@ def run_worker(work):
     settings = json.loads((work / "settings.json").read_text(encoding="utf-8"))
     state = json.loads((work / "state.json").read_text(encoding="utf-8"))
     interval = tuple(settings["range"]) if settings["range"] is not None else None
-    dataset = load_dataset(work / "source.csv", settings["name"], settings["columns"], seconds_range=interval)
+    dataset = load_dataset(work / "source.csv", settings["name"], settings["columns"],
+                           seconds_range=interval, report_time_origin=settings["report_time_origin"])
     if len(dataset.frame) != settings["rows"]:
         raise ValueError("The export snapshot row count differs from the committed import.")
     for page in settings["pages"]:

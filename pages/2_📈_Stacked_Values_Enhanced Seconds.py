@@ -6,7 +6,7 @@ from framework.state import current_html_export, ui
 st = ui(__file__)
 import pandas as pd
 import numpy as np
-from framework.data import inspect_report_time_origin, numeric_elapsed_seconds
+from framework.data import ELAPSED_COLUMN, inspect_report_time_origin, numeric_elapsed_seconds, rounded_milliseconds
 from framework.stacked_preset_editor import render_presets, trim_exclusions
 from framework.stacked_presets import VIEW_MODES
 
@@ -26,11 +26,13 @@ st = st.exportable_page(
 st.title("📈 Stacked Values")
 render_csv_metadata()
 
-ELAPSED_COLUMN = "Seconds elapsed"
 DELTA_COLUMN = "Dt [ms]"
 
 
 def get_time_origin():
+    if "report_time_origin" in df_full.attrs:
+        return df_full.attrs["report_time_origin"]
+
     dataset = st.session_state.get("dataset")
     if dataset is None:
         return numeric_elapsed_seconds(df_full[time_col]).min()
@@ -147,12 +149,6 @@ def resolve_anchor_change(confirm: bool) -> None:
         commit_column_order(order)
     # A new component accepts a retry even when it returns the same drop payload.
     mark_grid_for_remount_and_restore(keep_page=not confirm)
-
-
-def rounded_milliseconds(later, earlier):
-    # Allow for binary subtraction error at exact half-millisecond boundaries.
-    error_ms = (abs(later) + abs(earlier)) * np.finfo(float).eps * 1000
-    return np.floor((later - earlier) * 1000 + error_ms + 0.5)
 
 
 @st.cache_data(show_spinner=False)
@@ -480,7 +476,16 @@ def render_stacked_table() -> None:
         highlight_columns=compare_cols if change_bits is not None else (),
     )
 
+    visible_df = view_df
+    page_bits = None
+
     def page_context(page_df, start):
+        # This read-only grid can return its previous selection's data after paging.
+        # Use the actual slice sent to the browser for both table downloads.
+        nonlocal visible_df, page_bits
+        visible_df = page_df
+        if change_bits is None:
+            return None
         # Send only the visible page's flags, keyed by the same ID as the grid rows.
         page_bits = change_bits[start:start + len(page_df)]
         return {"stackedChanges": {
@@ -489,7 +494,7 @@ def render_stacked_table() -> None:
 
     grid_response = AgGrid(
         view_df,
-        page_context=page_context if change_bits is not None else None,
+        page_context=page_context,
         selected_source_row=st.session_state.get("selected_source_row"),
         preferred_page=st.session_state.pop("preferred_grid_page", None),
         gridOptions=grid_options,
@@ -515,9 +520,6 @@ def render_stacked_table() -> None:
         reload_data=False,
     )
 
-    visible_df = pd.DataFrame(grid_response["data"])
-
-
     st.session_state["pending_restore_scroll"] = False
 
     selected_row = extract_selected_row(grid_response)
@@ -534,22 +536,39 @@ def render_stacked_table() -> None:
     if selected_full_row is not None:
         st.markdown("**Selected source row**")
         st.dataframe(selected_full_row, width="stretch")
-    
 
-    # ── Download ──────────────────────────────────────────────────────────────────
-    # Generate the full export only after an explicit request.
-    if st.button("Prepare CSV export"):
-        # Match the grid's elapsed display in the CSV, and omit the internal row ID.
-        csv_view = visible_df.reindex(columns=view_df.columns[1:])
-        csv_view[ELAPSED_COLUMN] = csv_view[ELAPSED_COLUMN].map(
+    with st.container(horizontal=True):
+        prepare_csv = st.button("Prepare CSV export")
+        prepare_svg = st.button(
+            "Prepare SVG export",
+            help="Save the current grid page as a vector image, including rows reached by scrolling.",
+            disabled=visible_df.empty,
+        )
+    if prepare_csv or prepare_svg:
+        # Match the grid's elapsed display and omit the internal row ID.
+        table = visible_df.loc[:, [ELAPSED_COLUMN, DELTA_COLUMN, *selected_columns]]
+        table[ELAPSED_COLUMN] = table[ELAPSED_COLUMN].map(
             lambda value: "0" if float(value) == 0 else f"{float(value):.3f}"
         )
+    if prepare_csv:
         st.download_button(
             label="⬇️ Download filtered data as CSV",
-            data=csv_view.to_csv(index=False).encode("utf-8"),
+            data=table.to_csv(index=False).encode("utf-8"),
             file_name="filtered_sales_data.csv",
             mime="text/csv",
         )
+    if prepare_svg:
+        from framework.stacked_svg import InteractiveExportTooLarge, render_table_svg
+
+        try:
+            svg = render_table_svg(table, compare_cols, page_bits)
+        except InteractiveExportTooLarge:
+            st.warning("SVG exceeds the export size limit. Select fewer columns or narrow the filters.")
+        else:
+            st.download_button(
+                "Download SVG", data=svg, file_name="Stacked-Values.svg",
+                mime="image/svg+xml", on_click="ignore",
+            )
 
     st.markdown("---")
     st.caption(f"Showing {len(visible_df):,} of {len(df_full):,} records")

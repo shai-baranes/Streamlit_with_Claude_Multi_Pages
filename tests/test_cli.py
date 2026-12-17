@@ -87,6 +87,72 @@ def test_sample_seconds_interval_is_applied_with_columns(tmp_path, monkeypatch):
     assert app.session_state['df_full'].Seconds.max() == 20.0
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_report_slider_filters_rounded_elapsed_time_and_preserves_origin(tmp_path, monkeypatch, legacy):
+    monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
+    monkeypatch.setattr(sys, 'argv', ['Load CSV.py'])
+    app = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
+    text = ('%  Time,signal,Seconds\n'
+            '36181.822111,a,50\n36181.801711,b,60\n36181.811311,c,bad\n'
+            'invalid,d,0.01\n36181.831711,e,0.02\n')
+    if not legacy:
+        text = ''.join(row.rsplit(',', 1)[0] + '\n' for row in text.splitlines())
+    reads = []
+    read = data._read_csv_chunks
+
+    def track_reads(*args, **kwargs):
+        reads.append(kwargs['usecols'])
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(data, '_read_csv_chunks', track_reads)
+    app.file_uploader[0].set_value(('report.csv', text.encode(), 'text/csv')).run()
+    assert app.slider[0].label == 'Seconds elapsed interval'
+    assert app.slider[0].value == (0.0, 0.030)
+    assert app.slider[0].proto.step == 0.001
+    assert app.slider[0].proto.format == '%.3f'
+    app.slider[0].set_range(0.010, 0.020)
+    app.multiselect[0].set_value(['signal'])
+    app.button[-1].click().run()
+    assert not app.exception and not app.error
+    frame = app.session_state['df_full']
+    assert frame['signal'].tolist() == ['a', 'c']
+    assert frame['Seconds elapsed'].tolist() == [0.020, 0.010]
+    assert frame['%  Time'].tolist() == ['36181.822111', '36181.811311']
+    assert app.session_state['dataset'].seconds_range == (0.010, 0.020)
+    app.switch_page('pages/0_🔧_Engineering_Explorer.py').run()
+    app.switch_page('Load CSV.py').run()
+    assert app.slider[0].value == (0.010, 0.020)
+    assert len(reads) == 2 and reads[0] == ['%  Time']
+    app.slider[0].set_range(0.0, 0.030)
+    app.button[-1].click().run()
+    assert app.session_state['df_full']['signal'].tolist() == ['a', 'b', 'c', 'e']
+    assert len(reads) == 3
+
+
+def test_auto_apply_uses_supplied_elapsed_field(tmp_path, monkeypatch):
+    monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
+    source = tmp_path / 'elapsed.csv'
+    source.write_text('Seconds elapsed,Seconds\n1.005,22\n1.006,23\ninvalid,24\n')
+    monkeypatch.setattr(sys, 'argv', ['Load CSV.py', '--csv_file', str(source)])
+    app = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
+    assert app.slider[0].value == (1.005, 1.006)
+    assert app.session_state['df_full']['Seconds'].tolist() == [22, 23]
+
+
+@pytest.mark.parametrize(('times', 'expected'), [
+    (['1', 'bad', '1'], [20, 22]),
+    (['bad', 'inf', ''], [20, 21, 22]),
+])
+def test_report_without_a_time_span_does_not_switch_to_seconds(tmp_path, monkeypatch, times, expected):
+    monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
+    source = tmp_path / 'flat.csv'
+    source.write_text('% Time,Seconds\n' + ''.join(f'{t},{i}\n' for i, t in enumerate(times, 20)))
+    monkeypatch.setattr(sys, 'argv', ['Load CSV.py', '--csv_file', str(source)])
+    app = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
+    assert not app.exception and not app.slider
+    assert app.session_state['df_full']['Seconds'].tolist() == expected
+
+
 def test_cli_load_all_bypasses_seconds_interval_and_apply(tmp_path, monkeypatch):
     monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
     source = tmp_path / 'startup.csv'

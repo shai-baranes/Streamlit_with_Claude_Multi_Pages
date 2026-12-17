@@ -1,51 +1,54 @@
-import streamlit as st
-# Namespace widget persistence so legacy pages retain independent selections.
-from framework.state import current_html_export, ui
-st = ui(__file__)
-import numpy as np
-import pandas as pd
+"""Animate the primary route on the active CSV's elapsed timeline."""
+
+import math
+
 import plotly.graph_objects as go
 
-from utils import render_csv_metadata
+from framework.config import ELAPSED_COLUMN, MAX_POINTS
+from framework.state import current_html_export, ui
+from framework.trajectory import missing_trajectory_columns, prepare_trajectory
+from utils import render_csv_metadata, require_data
 
+st = ui(__file__)
 st.set_page_config(page_title="Trajectory Animation", layout="wide")
-
-st = st.exportable_page(title="Animated trajectory")
-st.title("Animated trajectory")
 render_csv_metadata()
+df_full = require_data()
+missing = missing_trajectory_columns(df_full, map_only=True)
+if missing:
+    st.title("Animated trajectory")
+    st.warning("Missing route fields: " + ", ".join(missing) + ".")
+    st.info(
+        "On Load CSV, include latitude and longitude. A numeric % Time first column "
+        "generates Seconds elapsed, or you can load a CSV containing Seconds elapsed."
+    )
+    st.stop()
+
+# Each Plotly frame carries the traveled line. Bound its cumulative payload.
+prepared = prepare_trajectory(df_full, max_frames=min(120, MAX_POINTS), map_only=True)
+geo_df = prepared.frame
+if not geo_df.empty:
+    st = st.exportable_page(title="Animated trajectory")
+st.title("Animated trajectory")
+if prepared.invalid_rows:
+    st.warning(f"Skipped {prepared.invalid_rows:,} rows with invalid elapsed time or coordinates.")
+if prepared.startup_rows:
+    unit = "position" if prepared.startup_rows == 1 else "positions"
+    st.caption(f"Skipped {prepared.startup_rows:,} initial {unit} at (0, 0).")
+if geo_df.empty:
+    st.info("No usable route positions in this interval. Check the time and coordinates on Load CSV.")
+    st.stop()
+
 st.caption("Gray = full route, Blue = achieved route, Dark blue = current position")
+if prepared.reduced:
+    usable = prepared.source_rows - prepared.invalid_rows - prepared.startup_rows
+    st.caption(f"Showing {len(geo_df):,} of {usable:,} valid positions, including both endpoints.")
 
-# ── Synthetic geo dataset ─────────────────────────────────────────────────────
-np.random.seed(42)
-_n = 40
-_t_vals = np.linspace(0, 39, _n)
-_lat_base = np.linspace(32.05, 33.20, _n)
-_lon_base = np.linspace(34.75, 34.55, _n)
-
-_lat_vals = (
-    _lat_base
-    + 0.04 * np.sin(_t_vals * 0.7)
-    + np.random.normal(0, 0.008, _n)
-).round(5)
-
-_lon_vals = (
-    _lon_base
-    + 0.03 * np.cos(_t_vals * 0.5)
-    + np.random.normal(0, 0.006, _n)
-).round(5)
-
-geo_df = pd.DataFrame(
-    {
-        "Time": _t_vals.round(1),
-        "Latitude": _lat_vals,
-        "Longitude": _lon_vals,
-    }
-).sort_values("Time").reset_index(drop=True)
-
+lat = geo_df["latitude"].to_numpy()
+lon = geo_df["longitude"].to_numpy()
+times = [f"{seconds:.3f} s" for seconds in geo_df[ELAPSED_COLUMN]]
 st.caption(
-    f"Route · {len(geo_df)} steps · "
-    f"lat {geo_df['Latitude'].min():.3f}–{geo_df['Latitude'].max():.3f} · "
-    f"lon {geo_df['Longitude'].min():.3f}–{geo_df['Longitude'].max():.3f}"
+    f"Route · {len(geo_df)} steps · Seconds elapsed {times[0]} – {times[-1]} · "
+    f"lat {lat.min():.3f}–{lat.max():.3f} · lon {lon.min():.3f}–{lon.max():.3f}"
 )
 
 # Capture this section with the offline player instead of static settings and a tile map.
@@ -54,7 +57,7 @@ st.begin_export_exclusion()
 # ── UI controls ───────────────────────────────────────────────────────────────
 c1, c2, c3 = st.columns([1, 1, 1])
 with c1:
-    zoom = st.slider("Zoom", min_value=6, max_value=15, value=9)
+    zoom = st.slider("Zoom", min_value=6, max_value=15, value=9, help="Level 9 fits the route.")
 with c2:
     marker_size = st.slider("Current marker size", min_value=8, max_value=24, value=16)
 with c3:
@@ -62,110 +65,52 @@ with c3:
 
 show_points = st.toggle("Show all route points", value=False)
 
-# ── Derived values ────────────────────────────────────────────────────────────
-center_lat = geo_df["Latitude"].mean()
-center_lon = geo_df["Longitude"].mean()
+# Match the offline map's relative zoom. MapLibre uses 512-pixel tiles and
+# Mercator latitude, with about 480 pixels available above the time slider.
+def mercator_y(latitude):
+    return math.asinh(math.tan(math.radians(max(-85.0511, min(85.0511, latitude)))))
 
-# Base traces shown before animation starts
-full_route_trace = go.Scattermap(
-    lat=geo_df["Latitude"],
-    lon=geo_df["Longitude"],
-    mode="lines",
-    name="Full trajectory",
-    line=dict(color="rgba(140,140,140,0.85)", width=4),
-    hoverinfo="skip",
-)
 
-achieved_trace = go.Scattermap(
-    lat=[geo_df.loc[0, "Latitude"]],
-    lon=[geo_df.loc[0, "Longitude"]],
-    mode="lines",
-    name="Achieved trajectory",
-    line=dict(color="#1976D2", width=5),
-    hoverinfo="skip",
-)
+south, north = mercator_y(lat.min()), mercator_y(lat.max())
+center_lat = math.degrees(math.atan(math.sinh((south + north) / 2)))
+span = max(math.degrees(north - south), lon.max() - lon.min(), 0.02)
+fit_zoom = math.log2(360 * 340 / (512 * span))
+map_zoom = max(0, min(18, fit_zoom + (zoom - 9) / 2))
 
-current_trace = go.Scattermap(
-    lat=[geo_df.loc[0, "Latitude"]],
-    lon=[geo_df.loc[0, "Longitude"]],
-    mode="markers+text",
-    name="Current position",
-    marker=dict(size=marker_size, color="#0D47A1"),
-    text=[f"T={geo_df.loc[0, 'Time']}"],
-    textposition="top right",
-    hovertemplate=(
-        "Time=%{text}<br>"
-        "Lat=%{lat:.5f}<br>"
-        "Lon=%{lon:.5f}<extra></extra>"
+# Keep the route and optional sample markers static. Each frame updates only
+# the traveled line and current position, with a unique index for tied times.
+hover = "Seconds elapsed: %{text}<br>Lat=%{lat:.5f}<br>Lon=%{lon:.5f}<extra></extra>"
+traces = [
+    go.Scattermap(
+        lat=lat, lon=lon, mode="lines", name="Full trajectory",
+        line=dict(color="rgba(140,140,140,0.85)", width=4), hoverinfo="skip",
     ),
-)
-
-traces = [full_route_trace, achieved_trace, current_trace]
-
+    go.Scattermap(
+        lat=lat[:1], lon=lon[:1], mode="lines", name="Achieved trajectory",
+        line=dict(color="#1976D2", width=5), hoverinfo="skip",
+    ),
+    go.Scattermap(
+        lat=lat[:1], lon=lon[:1], mode="markers+text", name="Current position",
+        marker=dict(size=marker_size, color="#0D47A1"),
+        text=times[:1], textposition="top right", hovertemplate=hover,
+    ),
+]
 if show_points:
-    traces.append(
-        go.Scattermap(
-            lat=geo_df["Latitude"],
-            lon=geo_df["Longitude"],
-            mode="markers",
-            name="All samples",
-            marker=dict(size=6, color="rgba(24,95,165,0.45)"),
-            hovertemplate=(
-                "Lat=%{lat:.5f}<br>"
-                "Lon=%{lon:.5f}<extra></extra>"
-            ),
-        )
+    traces.append(go.Scattermap(
+        lat=lat, lon=lon, mode="markers", name="All samples",
+        marker=dict(size=6, color="rgba(24,95,165,0.45)"), text=times, hovertemplate=hover,
+    ))
+
+frames = [
+    dict(
+        name=str(i), traces=[1, 2],
+        data=[
+            dict(type="scattermap", lat=lat[:i + 1], lon=lon[:i + 1]),
+            dict(type="scattermap", lat=[lat[i]], lon=[lon[i]], text=[label]),
+        ],
     )
-
-# Frames
-frames = []
-for i in range(len(geo_df)):
-    frame_traces = [
-        go.Scattermap(
-            lat=geo_df["Latitude"],
-            lon=geo_df["Longitude"],
-            mode="lines",
-            line=dict(color="rgba(140,140,140,0.85)", width=4),
-            hoverinfo="skip",
-        ),
-        go.Scattermap(
-            lat=geo_df.loc[:i, "Latitude"],
-            lon=geo_df.loc[:i, "Longitude"],
-            mode="lines",
-            line=dict(color="#1976D2", width=5),
-            hoverinfo="skip",
-        ),
-        go.Scattermap(
-            lat=[geo_df.loc[i, "Latitude"]],
-            lon=[geo_df.loc[i, "Longitude"]],
-            mode="markers+text",
-            marker=dict(size=marker_size, color="#0D47A1"),
-            text=[f"{geo_df.loc[i, 'Time']}"],
-            textposition="top right",
-            hovertemplate=(
-                "Time=%{text}<br>"
-                "Lat=%{lat:.5f}<br>"
-                "Lon=%{lon:.5f}<extra></extra>"
-            ),
-        ),
-    ]
-
-    if show_points:
-        frame_traces.append(
-            go.Scattermap(
-                lat=geo_df["Latitude"],
-                lon=geo_df["Longitude"],
-                mode="markers",
-                marker=dict(size=6, color="rgba(24,95,165,0.45)"),
-                hovertemplate=(
-                    "Lat=%{lat:.5f}<br>"
-                    "Lon=%{lon:.5f}<extra></extra>"
-                ),
-            )
-        )
-
-    frames.append(go.Frame(name=str(i), data=frame_traces))
-
+    for i, label in enumerate(times)
+]
 fig = go.Figure(data=traces, frames=frames)
 
 fig.update_layout(
@@ -176,8 +121,8 @@ fig.update_layout(
     title="Position over time",
     map=dict(
         style="open-street-map",
-        zoom=zoom,
-        center=dict(lat=center_lat, lon=center_lon),
+        zoom=map_zoom,
+        center=dict(lat=center_lat, lon=(lon.min() + lon.max()) / 2),
     ),
     updatemenus=[
         dict(
@@ -220,11 +165,11 @@ fig.update_layout(
             x=0.12,
             y=0.02,
             len=0.82,
-            currentvalue=dict(prefix="Step: "),
+            currentvalue=dict(prefix="Seconds elapsed: "),
             pad=dict(t=30),
             steps=[
                 dict(
-                    label=str(geo_df.loc[i, "Time"]),
+                    label=times[i],
                     method="animate",
                     args=[
                         [str(i)],

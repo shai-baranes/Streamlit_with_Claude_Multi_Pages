@@ -71,7 +71,7 @@ def parse_boolean(value):
 def add_csv_arguments(parser):
     """Keep launcher and direct Streamlit argument names/defaults identical."""
     parser.add_argument('csv_path', nargs='?', help='Server-local CSV to stage in each new session')
-    parser.add_argument('--csv_file', metavar='PATH', help='Automatically apply always-loaded columns and the full Seconds interval')
+    parser.add_argument('--csv_file', metavar='PATH', help='Automatically apply always-loaded columns and the full available time interval')
     parser.add_argument('--all-columns', action='store_true',
                         help='Treat every column in each CSV as always loaded')
     parser.add_argument('--export-pages-html', action='store_true',

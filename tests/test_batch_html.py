@@ -127,8 +127,14 @@ def test_batch_summary_preserves_release_and_csv_metadata(tmp_path, monkeypatch,
                    "Elapsed time: 01:20:23.87")
     elif stamp_type == "plain":
         stamp, entries, field = "", (), "Seconds"
-    source.write_text(stamp + field + "\n1\n", encoding="utf-8")
-    dataset = data.load_dataset(source, source.name, [field])
+    source.write_text(stamp + field + "\n1\n1.010\n", encoding="utf-8")
+    interval = (0.010, 0.010) if stamp_type == "operational" else None
+    dataset = data.load_dataset(source, source.name, [field], seconds_range=interval)
+    if interval:
+        assert dataset.frame["Seconds elapsed"].tolist() == [0.010]
+        def unexpected_scan(*args):
+            pytest.fail("Batch export should reuse the committed time origin")
+        monkeypatch.setattr(data, "inspect_report_time_origin", unexpected_scan)
     batch_html.reserve_output(tmp_path)
     monkeypatch.setattr(batch_html, "_claimed", False)
     monkeypatch.setattr(batch_html, "discover_pages", lambda _: [])
@@ -157,6 +163,8 @@ def test_batch_summary_preserves_release_and_csv_metadata(tmp_path, monkeypatch,
     expected_metadata = "\n".join(f"  - {entry}" for entry in entries) or "  No recognized entries"
     for summary, status in zip(summaries, ("Exporting HTML", "HTML batch complete"), strict=True):
         assert summary.startswith(status + " · 0 of 0 pages processed\n")
+        if interval:
+            assert "Seconds elapsed interval: 0.01 to 0.01" in summary
         assert f"\n{application_version_caption()}\n\nCSV metadata:\n{expected_metadata}\n" in summary
 
 

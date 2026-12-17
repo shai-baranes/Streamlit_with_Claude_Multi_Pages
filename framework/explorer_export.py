@@ -5,7 +5,7 @@ import pandas as pd
 from pandas.api.types import is_integer_dtype, is_unsigned_integer_dtype
 
 from framework.analysis import interpret_chart_x
-from framework.config import MAX_INTERACTIVE_EXPORT_MB, MAX_POINTS, MAX_PREVIEW
+from framework.config import ELAPSED_COLUMN, MAX_INTERACTIVE_EXPORT_MB, MAX_POINTS, MAX_PREVIEW
 from framework.export_payload import InteractiveExportTooLarge, PayloadWriter, json_cell
 
 
@@ -120,7 +120,8 @@ def export_explorer(report, frame, numeric_columns, settings):
             dependencies=("plotly",) if numeric_columns else (),
         )
     except InteractiveExportTooLarge:
+        time_field = ELAPSED_COLUMN if ELAPSED_COLUMN in frame else "Seconds"
         report.error = (
             "Interactive HTML exceeds the configured size limit. Load fewer columns or "
-            "narrow the Seconds interval on the CSV loader page and export again."
+            f"narrow the {time_field} interval on the CSV loader page and export again."
         )

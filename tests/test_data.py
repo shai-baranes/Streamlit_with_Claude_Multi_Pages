@@ -70,8 +70,11 @@ def test_report_header_and_raw_time(operational_report):
     assert path.read_bytes()[header.preamble.byte_offset:].startswith(b'% Time,')
     for parquet in (False, True, True):
         dataset = data.load_dataset(path, 'flight.csv', ['probe, A'], parquet, header=header)
-        assert dataset.selected == list(dataset.frame) == ['% Time', 'probe, A']
+        assert dataset.selected == ['% Time', 'probe, A']
+        assert list(dataset.frame) == [*dataset.selected, 'Seconds elapsed']
         assert dataset.frame['% Time'].tolist() == ['00017', '00003']
+        assert dataset.frame['Seconds elapsed'].tolist() == [14.0, 0.0]
+        assert dataset.frame.attrs['report_time_origin'] == 3.0
         assert pd.isna(dataset.frame.iloc[1, 1])
 
 
@@ -80,8 +83,41 @@ def test_report_with_single_field_and_no_stamp(name):
     path = source(f'{name}\n08/12/2026 15:32:41.152 927\n')
     dataset = data.load_dataset(path, 'flight.csv', [])
     assert dataset.header.preamble.entries == ()
-    assert list(dataset.frame) == [name]
+    assert list(dataset.frame) == [name, 'Seconds elapsed']
     assert dataset.frame.iloc[0, 0] == '08/12/2026 15:32:41.152 927'
+    assert dataset.frame['Seconds elapsed'].isna().all()
+
+
+def test_elapsed_uses_whole_file_before_interval_filter_and_rounds_once():
+    path = source('%  Time,Seconds\n'
+                  '36181.812211,1\n36181.811210,2\ninvalid,3\ninf,4\n,5\n'
+                  + '36181.810000,0\n' * 9995 + '36181.801711,0\n')
+    unfiltered = data.load_dataset(path, 'flight.csv', []).frame
+    assert unfiltered['Seconds elapsed'].iloc[2:5].isna().all()
+    assert data.inspect_numeric_range(path) == data.NumericRange(
+        0, 0.011, 0.001, 9998, 3, origin=36181.801711
+    )
+    # The earliest reading is outside the interval and the last chunk is fully excluded.
+    for parquet in (False, True, True):
+        frame = data.load_dataset(path, 'flight.csv', [], parquet, (0.009, 0.011)).frame
+        assert list(frame) == ['%  Time', 'Seconds elapsed']
+        assert frame.attrs['report_time_origin'] == 36181.801711
+        assert frame['Seconds elapsed'].tolist() == [0.011, 0.009]
+    assert data.load_dataset(path, 'flight.csv', [], seconds_range=(6, 7)).frame.empty
+
+
+def test_elapsed_preserves_same_named_source_column():
+    path = source('% Time,Seconds elapsed\n1,101\n2,102\n')
+    frame = data.load_dataset(path, 'flight.csv', ['Seconds elapsed']).frame
+    assert list(frame) == ['% Time', 'Seconds elapsed']
+    assert frame['Seconds elapsed'].tolist() == [101, 102]
+    assert data.load_dataset(path, 'flight.csv', [], seconds_range=(102, 102)).frame['% Time'].tolist() == ['2']
+
+
+def test_elapsed_interval_filters_without_retaining_unselected_time():
+    path = source('% Time,signal\n9.91,x\n9.90,y\n9.92,z\n')
+    frame = data.load_projection(path, ['signal'], seconds_range=(0.01, 0.02))
+    assert frame.to_dict('list') == {'signal': ['x', 'z']}
 
 
 def test_wide_report_header_is_not_a_stamp_line(monkeypatch):

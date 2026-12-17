@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import tempfile
 
+# Derived from the report time during import, separate from fixed CSV fields.
+ELAPSED_COLUMN = "Seconds elapsed"
+
 ALWAYS_LOAD_COLUMNS = [
     "Date",
     "Year",

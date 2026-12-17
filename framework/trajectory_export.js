@@ -57,7 +57,7 @@ function renderTrajectory({parentElement: root, data}) {
 
   function pointDetails(index) {
     const [time, lat, lon] = data.route[index];
-    return `Time ${time} · Lat ${lat.toFixed(5)} · Lon ${lon.toFixed(5)}`;
+    return `Seconds elapsed: ${time.toFixed(3)} s · Lat ${lat.toFixed(5)} · Lon ${lon.toFixed(5)}`;
   }
 
   const samples = route.map((_, index) => {
@@ -84,7 +84,7 @@ function renderTrajectory({parentElement: root, data}) {
     place(current, route[step]);
     const x = Number(current.getAttribute("cx"));
     const y = Number(current.getAttribute("cy"));
-    const labelOnLeft = x > width - 65;
+    const labelOnLeft = x > width / 2;
     timeLabel.setAttribute("x", x + (labelOnLeft ? -1 : 1) * (marker.valueAsNumber / 2 + 5));
     timeLabel.setAttribute("y", y < 22 ? y + 18 : y - 9);
     timeLabel.setAttribute("text-anchor", labelOnLeft ? "end" : "start");
@@ -102,10 +102,11 @@ function renderTrajectory({parentElement: root, data}) {
 
   function drawStep() {
     stepControl.value = step;
-    setOutput(stepControl, `${step + 1} / ${route.length}`);
+    const elapsed = `${data.route[step][0].toFixed(3)} s`;
+    setOutput(stepControl, `${elapsed} · ${step + 1} / ${route.length}`);
     traveled.setAttribute("points", route.slice(0, step + 1).join(" "));
     current.querySelector("title").textContent = pointDetails(step);
-    timeLabel.textContent = `T=${data.route[step][0]}`;
+    timeLabel.textContent = elapsed;
     position.textContent = pointDetails(step);
     drawCurrent();
   }
