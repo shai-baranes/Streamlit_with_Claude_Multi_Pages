@@ -19,7 +19,7 @@ def payload(frame, state, presets, limit, time_column, seconds, origin):
     settings = dict(columns=list(frame), nullable=nullable, selected=state["selected_columns_ordered"],
                     mode=state["view_mode"], exclusions=state["stacked_exclusion_cols"],
                     active=state.get("active_preset_id"), source=state.get("selected_source_row"),
-                    presets=[asdict(p) for p in presets], pageSize=MAX_PREVIEW,
+                    presets=[asdict(p) for p in presets], pageSize=MAX_PREVIEW, svgLimitBytes=limit,
                     timeColumn=time_column, origin=None if pd.isna(origin) else origin,
                     viewModes=VIEW_MODES, presetNameLimit=MAX_NAME_LENGTH)
     writer = PayloadWriter(limit)

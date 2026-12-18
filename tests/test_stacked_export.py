@@ -50,7 +50,10 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch):
         assert html.count('class="report-version"') == 1
         assert html.count('<script type="application/json">') == 1
         assert "Download updated HTML" in html
+        assert '"Download SVG", downloadSvg' in html
+        assert "Stacked-Values.svg" in html and "image/svg+xml" in html
         data = json.loads(re.search(r'<script type="application/json">(.*?)</script>', html)[1])
+        assert data["svgLimitBytes"] == 32 * 1024**2
         assert data["selected"] == [field] and data["source"] == "1"
         assert data["timeColumn"] == "% Time" and data["origin"] == 0.5
         assert data["rows"][0] == ["0", "1.5", label, 3, 1.5]

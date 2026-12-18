@@ -974,6 +974,12 @@ mode. The first displayed column is the anchor. **Apply** updates the table
 and **Cancel** discards edits. Open **Manage presets** inside the editor to
 save, update, rename, or delete a preset, then apply the changes.
 
+In the offline HTML toolbar, **Download SVG** saves the current table page
+directly as `Stacked-Values.svg`. It follows the applied view, including
+changes made offline, and uses the size limit set when the HTML was exported.
+The browser creates the image locally. If a previously saved report lacks
+this button, export a new HTML report from the dashboard.
+
 **Download updated HTML** saves the applied view and its preset library into
 another editable file. Open that copy directly in a browser to keep working
 offline. Preset changes are saved with the report copy. The live dashboard has

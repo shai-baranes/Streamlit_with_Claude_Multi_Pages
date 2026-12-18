@@ -150,15 +150,91 @@ function renderStacked({parentElement: root, data}) {
     savedRoot.querySelector(".stacked-report-details").removeAttribute("open");
     savedRoot.querySelector('script[type="application/json"]').textContent =
       JSON.stringify(saved).replace(/</g, "\\u003c");
-    const blob = new Blob(["<!doctype html>\n", copy.outerHTML], {type: "text/html;charset=utf-8"});
+    saveFile(new Blob(["<!doctype html>\n", copy.outerHTML], {type: "text/html;charset=utf-8"}),
+      "Stacked-Values-updated.html");
+    status("Updated HTML download started.");
+  }
+
+  function saveFile(blob, filename) {
     const url = URL.createObjectURL(blob);
     const link = node(document.body, "a");
     link.href = url;
-    link.download = "Stacked-Values-updated.html";
+    link.download = filename;
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    status("Updated HTML download started.");
+  }
+
+  function downloadSvg() {
+    // The rendered table already contains the correct page, formatting and change flags.
+    const table = tableArea.querySelector(".stacked-scroll table");
+    if (!table) return;
+    const parts = [];
+    let bytes = 0;
+    const encoder = new TextEncoder();
+    function append(markup) {
+      const chunk = encoder.encode(markup);
+      bytes += chunk.length;
+      if (bytes > data.svgLimitBytes) {
+        status("SVG exceeds the export size limit. Select fewer columns and try again.");
+        return false;
+      }
+      parts.push(chunk);
+      return true;
+    }
+
+    // Match the live SVG's monospace sizing and allow space for wider fallback glyphs.
+    const widths = Array(table.rows[0].cells.length).fill(72);
+    const textOf = cell => cell.textContent.replace(/\r\n|[\r\n\t]/g, " ")
+      .replace(/[\x00-\x1f\ufffe\uffff]/g, "");
+    for (const row of table.rows) {
+      for (const cell of row.cells) {
+        let w = 24;
+        for (const c of textOf(cell)) w += c.codePointAt(0) > 127 ? 18 : 9;
+        widths[cell.cellIndex] = Math.max(widths[cell.cellIndex], w);
+      }
+    }
+    const width = widths.reduce((a, b) => a + b);
+    const height = 34 + 28 * (table.rows.length - 1);
+    if (!append(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
+      `viewBox="0 0 ${width} ${height}" xml:space="preserve" font-family="Courier New, monospace" ` +
+      `font-size="14" fill="#17243a"><rect width="${width}" height="${height}" fill="#ffffff"/>` +
+      `<rect width="${width}" height="34" fill="#eaf2fb"/>`)) return;
+
+    let y = 0;
+    for (const row of table.rows) {
+      const header = row.rowIndex === 0;
+      let x = 0;
+      let markup = "";
+      for (const cell of row.cells) {
+        const w = widths[cell.cellIndex];
+        const changed = cell.classList.contains("stacked-change");
+        if (changed) {
+          markup += `<rect x="${x}" y="${y}" width="${w}" height="28" fill="#fef3c7"/>`;
+        }
+        const text = textOf(cell).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+        if (text) {
+          const bold = header || changed ? ' font-weight="bold"' : "";
+          const color = changed ? ' fill="#613b09"' : "";
+          markup += `<text x="${x + 12}" y="${y + (header ? 22 : 19)}"${bold}${color}>${text}</text>`;
+        }
+        x += w;
+      }
+      if (!append(markup)) return;
+      y += header ? 34 : 28;
+    }
+    let grid = `<g stroke="#cbd5e1" fill="none"><rect width="${width}" height="${height}"/>`;
+    let x = 0;
+    for (const w of widths.slice(0, -1)) {
+      x += w;
+      grid += `<line x1="${x}" y1="0" x2="${x}" y2="${height}"/>`;
+    }
+    for (let top = 34; top < height; top += 28) {
+      grid += `<line x1="0" y1="${top}" x2="${width}" y2="${top}"/>`;
+    }
+    if (!append(grid + "</g></svg>")) return;
+    saveFile(new Blob(parts, {type: "image/svg+xml"}), "Stacked-Values.svg");
+    status("SVG download started.");
   }
 
   const ui = node(root, "div", null, "stacked-ui");
@@ -168,6 +244,8 @@ function renderStacked({parentElement: root, data}) {
   presetPicker.onchange = () => applyPreset(presetPicker.value);
   const configure = button(toolbar, "Configure", () => openEditor(configure), "stacked-primary");
   button(toolbar, "Download updated HTML", downloadCopy);
+  const svgButton = button(toolbar, "Download SVG", downloadSvg);
+  svgButton.title = "Save all rows on the current table page, including rows reached by scrolling.";
   const downloadStatus = node(toolbar, "span", null, "stacked-status");
   downloadStatus.setAttribute("role", "status");
   const notice = node(ui, "p", null, "stacked-notice");
@@ -194,6 +272,7 @@ function renderStacked({parentElement: root, data}) {
 
   function renderTable(focusPageControl) {
     tableArea.replaceChildren();
+    svgButton.disabled = !events.length;
     if (!view.selected.length) {
       const empty = node(tableArea, "div", null, "stacked-empty");
       node(empty, "p", "Choose which columns to show in the event table.");
