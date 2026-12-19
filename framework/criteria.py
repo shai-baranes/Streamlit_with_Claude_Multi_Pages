@@ -67,7 +67,7 @@ class Parameter:
     key: str
     label: str
     kind: str
-    default: str | tuple[str, ...] | None
+    default: str | bool | tuple[str, ...] | tuple[tuple[str, ...], ...] | None
     default_if_missing: bool = False
 
 
@@ -688,6 +688,108 @@ class AllowedValues(Evaluator):
         return self.result(observed, blocked=rows == 0 and not self.expected_values)
 
 
+COMBINATION_NULLS = {"", "null", "na", "nan", "n/a"}
+
+
+def combination_value(raw) -> str | None:
+    if isinstance(raw, str):
+        value = raw.strip()
+        if value.casefold() not in COMBINATION_NULLS:
+            return value
+    return None
+
+
+def combination_rows(frame, columns):
+    # Read the selected columns in criterion order, without copying the chunk.
+    for readings in zip(*(frame[column] for column in columns)):
+        yield tuple(map(combination_value, readings))
+
+
+def format_combination(columns, values):
+    return ", ".join(f"{column}={display(value)!r}" for column, value in zip(columns, values))
+
+
+class AllowedCombinations(Evaluator):
+    label = "Allowed combinations"
+    parameters = (
+        Parameter("columns", "Participating columns", "columns", ()),
+        Parameter("combinations", "Approved combinations", "combinations", ()),
+        Parameter("require_match", "Require at least one complete approved row", "boolean", True),
+        Parameter("allow_switching", "Allow switching between approved combinations", "boolean", False),
+    )
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        self.channels = self.settings["columns"]
+        if len(self.channels) < 2:
+            raise ValueError("Choose at least two participating columns.")
+        self.approved = set(self.settings["combinations"])
+        self.complete = self.matches = 0
+        self.baseline = None
+        self.baseline_row = None
+
+    @property
+    def expected(self):
+        combinations = self.settings["combinations"]
+        examples = " OR ".join(
+            f"({format_combination(self.channels, values)})" for values in combinations[:EVIDENCE_LIMIT]
+        )
+        if len(combinations) > EVIDENCE_LIMIT:
+            examples += f" OR {len(combinations) - EVIDENCE_LIMIT:,} more"
+        condition = f"Each complete row must match an approved combination. {examples}."
+        if not self.settings["allow_switching"]:
+            condition += " The first approved row establishes the expected combination for the session."
+        if self.settings["require_match"]:
+            condition += " At least one complete approved row is required."
+        else:
+            condition += " A session with only incomplete rows is accepted."
+        return condition + " Incomplete rows are skipped."
+
+    def consume(self, chunk):
+        for row, values in enumerate(combination_rows(chunk.frame, self.channels), chunk.offset + 1):
+            if None in values:
+                continue
+            self.complete += 1
+            if values not in self.approved:
+                reason = "Unapproved combination"
+            elif self.baseline is not None and values != self.baseline:
+                reason = "Approved combination changed"
+            else:
+                self.matches += 1
+                if not self.settings["allow_switching"] and self.baseline is None:
+                    self.baseline, self.baseline_row = values, row
+                continue
+            # Construct evidence strings only for the first few failures.
+            self.violations += 1
+            if len(self.evidence) < EVIDENCE_LIMIT:
+                expected = (format_combination(self.channels, self.baseline) if self.baseline is not None
+                            else f"One of {len(self.approved):,} approved combinations")
+                evidence = {"Issue": reason, "Data row": row,
+                            "Observed": format_combination(self.channels, values), "Expected": expected}
+                if self.baseline_row is not None:
+                    evidence["Earlier row"] = self.baseline_row
+                self.evidence.append(evidence)
+
+    def finish(self, rows):
+        incomplete = rows - self.complete
+        complete_label = "row" if self.complete == 1 else "rows"
+        incomplete_label = "row" if incomplete == 1 else "rows"
+        match_label = "match" if self.matches == 1 else "matches"
+        observed = (f"{self.complete:,} complete {complete_label} checked"
+                    f" · {incomplete:,} incomplete {incomplete_label} skipped"
+                    f" · {self.matches:,} successful {match_label}")
+        if self.baseline is not None:
+            observed += (f" · Baseline at data row {self.baseline_row:,} · "
+                         f"{format_combination(self.channels, self.baseline)}")
+        if self.settings["require_match"] and not self.matches:
+            message = "No complete approved combination observed"
+            self.issue(message)
+            observed += f" · {message}"
+        if not rows:
+            observed += " · The CSV has no data rows."
+        return self.result(observed, blocked=rows == 0 and not self.settings["require_match"])
+
+
 class UserDefined(Evaluator):
     label = "User-defined"
     parameters = (
@@ -716,7 +818,8 @@ class UserDefined(Evaluator):
 
 RULES = {
     "sampling": SamplingInterval, "transitions": OrderedTransitions, "trigger_response": TriggerResponse,
-    "range": NumericRange, "allowed": AllowedValues, "custom": UserDefined,
+    "range": NumericRange, "allowed": AllowedValues, "allowed_combinations": AllowedCombinations,
+    "custom": UserDefined,
 }
 
 
@@ -746,7 +849,27 @@ def _validate_criterion_fields(criterion: Criterion) -> Criterion:
         if parameter.kind in {"optional_decimal", "optional_text"} and value is None:
             options[parameter.key] = None
             continue
-        if parameter.kind == "allowed_subset":
+        if parameter.kind == "boolean":
+            if type(value) is not bool:
+                raise ValueError(f"{parameter.label} must be true or false.")
+        elif parameter.kind == "combinations":
+            if not isinstance(value, (tuple, list)) or not value:
+                raise ValueError("Enter at least one approved combination.")
+            combinations = []
+            for row_number, row in enumerate(value, 1):
+                if not isinstance(row, (tuple, list)) or len(row) != len(options["columns"]):
+                    raise ValueError(f"Approved combination row {row_number} must have one value per participating column.")
+                normalized = tuple(map(combination_value, row))
+                if None in normalized:
+                    missing = ", ".join(repr(column) for column, item in zip(options["columns"], normalized)
+                                        if item is None)
+                    raise ValueError(f"Approved combination row {row_number} is incomplete. "
+                                     f"Enter nonblank text values without null markers in {missing}.")
+                combinations.append(normalized)
+            if len(set(combinations)) != len(combinations):
+                raise ValueError("Approved combinations contain duplicates.")
+            value = tuple(combinations)
+        elif parameter.kind == "allowed_subset":
             value = criterion.options.get(parameter.key, parameter.default)
             if not isinstance(value, (tuple, list)) or any(
                 not isinstance(item, str) or not item.strip() for item in value
@@ -785,8 +908,8 @@ def validate_criterion(criterion: Criterion) -> Criterion:
 
 def validate_suite(name, criteria) -> tuple[Criterion, ...]:
     name_value(name)
-    if not 1 <= len(criteria) <= MAX_RULES:
-        raise ValueError(f"A suite requires 1–{MAX_RULES} criteria.")
+    if len(criteria) > MAX_RULES:
+        raise ValueError(f"A suite supports at most {MAX_RULES} criteria.")
     rules = tuple(map(validate_criterion, criteria))
     if len({rule.name.casefold() for rule in rules}) != len(rules):
         raise ValueError("Criterion names must be unique within a suite.")
@@ -800,6 +923,8 @@ STARTER = Suite("starter", 1, "Timing and power", (
 
 
 def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=False) -> Verification:
+    if not any(rule.enabled for rule in suite.criteria):
+        raise ValueError("Enable at least one criterion to run verification.")
     header = dataset.header or inspect_source(dataset.source)
     results, evaluators, custom = {}, {}, {}
     timestamp = datetime.now(timezone.utc)
@@ -1041,3 +1166,50 @@ def channel_state_suggestions(dataset: Dataset, column: str) -> StateSuggestions
                     if has_text and len(states) >= MAX_PREVIEW and limited:
                         return StateSuggestions(tuple(states.values()), limited=True)
     return StateSuggestions(tuple(states.values()), limited) if has_text else None
+
+
+@dataclass(frozen=True)
+class CombinationSuggestions:
+    values: tuple[tuple[str, ...], ...]
+    limited: bool
+
+
+def combination_suggestions(dataset: Dataset, columns) -> CombinationSuggestions:
+    """Find distinct complete combinations in the retained source, on request."""
+    header = dataset.header or inspect_source(dataset.source)
+    if len(columns) < 2 or len(set(columns)) != len(columns) or set(columns) - set(header.columns):
+        raise ValueError("Select at least two distinct columns present in the CSV.")
+    found = {}
+    limited = False
+    # Bound the suggestion payload for wide selections as well as long readings.
+    limit = min(MAX_PREVIEW, max(1, 100_000 // len(columns)))
+    payload_limit = min(MAX_FRAME_MB * 1024**2, 1024**2)
+    payload_size = 0
+    # The picker labels repeat the column names for every suggested combination.
+    label_overhead = sum(len(column.encode("utf-8")) + 8 for column in columns)
+    with INGEST_LOCK:
+        process = psutil.Process()
+        if process.memory_info().rss + 3 * MAX_FRAME_MB * 1024**2 > MAX_PROCESS_MB * 1024**2:
+            raise ValueError("Server memory budget is busy.")
+        check_cancelled()
+        with _verification_chunks(dataset, header, list(columns), 10_000) as chunks:
+            for frame in chunks:
+                check_cancelled()
+                size = int(frame.memory_usage(deep=True).sum())
+                if (size > MAX_FRAME_MB * 1024**2
+                        or process.memory_info().rss + 2 * size > MAX_PROCESS_MB * 1024**2):
+                    raise ValueError("Reading combinations exceeded the server memory budget.")
+                for values in combination_rows(frame, columns):
+                    if None in values or values in found:
+                        continue
+                    if any(len(value) > 256 for value in values):
+                        limited = True
+                        continue
+                    if len(found) >= limit:
+                        return CombinationSuggestions(tuple(found), limited=True)
+                    size = label_overhead + sum(len(repr(value).encode("utf-8")) for value in values)
+                    if payload_size + size > payload_limit:
+                        return CombinationSuggestions(tuple(found), limited=True)
+                    found[values] = None
+                    payload_size += size
+    return CombinationSuggestions(tuple(found), limited)

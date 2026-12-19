@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from framework.config import ALWAYS_LOAD_COLUMNS
-from framework.data import load_projection
+from framework.data import load_dataset, load_projection
 from framework.trajectory import (
     SECONDARY_TRAJECTORY_COLUMNS,
     advance_frame,
@@ -21,17 +21,27 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_sample_trajectory_profile():
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
-    assert len(frame) == 1_500
-    assert len(frame.columns) == 29
-    assert frame.columns.is_unique
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    source = load_dataset(path, path.name, ALWAYS_LOAD_COLUMNS).frame
+    assert len(source) == 1_501
+    assert list(source.columns) == ["% Time", *ALWAYS_LOAD_COLUMNS, "Seconds elapsed"]
     trajectory_columns = (
         "longitude", "latitude", "Altitude", *SECONDARY_TRAJECTORY_COLUMNS
     )
     assert set(trajectory_columns).issubset(ALWAYS_LOAD_COLUMNS)
-    assert frame[["Seconds", *trajectory_columns]].notna().all().all()
-    assert frame["Seconds"].tolist() == pytest.approx(
-        [index * 0.5 for index in range(len(frame))]
+    assert source[["Seconds", "Seconds elapsed", *trajectory_columns]].notna().all().all()
+    assert source["Seconds"].tolist() == pytest.approx(
+        [50.0, *(50.0 + index * 0.5 for index in range(1500))]
+    )
+    # The report begins with a zero-coordinate startup row at the first timestamp.
+    assert (source.loc[0, list(trajectory_columns)] == 0).all()
+    prepared = prepare_trajectory(source, max_frames=len(source))
+    assert prepared.source_rows == 1501 and prepared.startup_rows == 1
+    assert prepared.invalid_rows == 0 and not prepared.reduced
+    frame = prepared.frame
+    assert len(frame) == 1500
+    assert frame["Seconds elapsed"].tolist() == pytest.approx(
+        [*(index * 0.01 for index in range(1499)), 14.998]
     )
     assert frame["longitude"].between(34.6, 35.9).all()
     assert frame["latitude"].between(31.9, 33.5).all()
@@ -54,13 +64,14 @@ def test_sample_trajectory_profile():
     assert separation_km.max() - separation_km.min() > 0.8
 
 
-def test_sample_power_states_follow_seconds_thresholds():
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
-    thresholds = {"Power_1": 60, "Power_2": 70, "Power_3": 80, "Power_4": 90}
+def test_sample_power_states_follow_elapsed_thresholds():
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    frame = load_dataset(path, path.name, ALWAYS_LOAD_COLUMNS).frame
+    thresholds = {"Power_1": 1.2, "Power_2": 1.4, "Power_3": 1.6, "Power_4": 1.8}
     assert set(thresholds).issubset(ALWAYS_LOAD_COLUMNS)
     for column, threshold in thresholds.items():
         # Each device transitions exactly once and remains powered thereafter.
-        expected = np.where(frame["Seconds"] >= threshold, "ON", "OFF")
+        expected = np.where(frame["Seconds elapsed"] >= threshold, "ON", "OFF")
         assert frame[column].isin({"ON", "OFF"}).all()
         assert frame[column].tolist() == expected.tolist()
 
@@ -187,7 +198,7 @@ def test_identity_and_playback_boundaries():
 
 
 def test_sample_projection_keeps_trajectory_fields():
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
+    frame = load_projection(ROOT / "synthetic_sales_data_real_header.csv", ALWAYS_LOAD_COLUMNS)
     assert list(frame.columns) == ALWAYS_LOAD_COLUMNS
 
 

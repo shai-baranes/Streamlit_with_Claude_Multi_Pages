@@ -176,8 +176,10 @@ ignore case.
 Select a row in the criteria table and click **Edit selected criterion**.
 Use **Add criterion** to open the template picker. **Apply changes** and
 **Add to suite** update the draft. **Cancel** discards the open edit.
+Use **Delete selected criterion** to remove a criterion from the draft.
 Built-in templates cover sampling intervals, ordered transitions, trigger and
-response checks, inclusive numeric ranges, allowed values, and user-defined assertions.
+response checks, inclusive numeric ranges, allowed values, allowed combinations,
+and user-defined assertions.
 
 In **Trigger and response**, choose a time column in seconds and two distinct
 signal columns. Channel 1 triggers when it reaches a value or state, crosses
@@ -229,6 +231,49 @@ values in both the live result and the HTML report. Results show all violation
 counts and the first 20 examples per criterion. When a required column is
 absent, its criterion shows **Cannot evaluate** and the remaining criteria
 still run.
+
+### Allowed combinations
+
+Use **Allowed combinations** to verify compatibility between two or more
+components or other CSV fields. Select the **Participating columns**, then
+enter one approved combination per row in the editable table. Values can be
+typed, pasted, or removed. **Find combinations in CSV** searches the original
+CSV for distinct complete rows, including rows outside the loaded projection.
+Select the combinations you intend to approve and click **Add selected
+combinations**. This removes any completely blank rows from the approved table.
+When an approved row is incomplete, validation identifies its row number
+and the columns that need values. Suggestions are bounded by the preview
+and memory limits and may omit long values. You can enter any additional
+approved combination manually.
+
+For example, approve these two combinations of component versions.
+
+| Controller | Firmware | Sensor |
+|---|---|---|
+| V1.0 | V2.0 | V3.0 |
+| V1.1 | V2.1 | V3.1 |
+
+All participating values must match the same approved row. A mixed
+combination such as `V1.0, V2.1, V3.0` fails. Values are compared as
+case-sensitive text with surrounding whitespace trimmed, preserving leading
+zeros and version formatting. Empty and whitespace-only cells, as well as
+`NULL`, `NA`, `NaN`, and `N/A` (case-insensitive), are missing values.
+Rows with any missing participating value are skipped, even after a complete
+row has been seen.
+
+By default the first complete approved row establishes the expected
+combination for the rest of the CSV. Enable **Allow switching between
+approved combinations** to accept different approved combinations in one
+session. Any complete unapproved row fails in either mode.
+
+**Require at least one complete approved row** is checked by default.
+Uncheck it to accept a session containing data rows but no complete readings.
+If the CSV has only a header, this check fails when a match is required and
+otherwise shows **Cannot evaluate**. Missing participating columns also show
+**Cannot evaluate**. The results and HTML report include the counts of complete
+and skipped rows, successful matches, the established baseline when applicable,
+and the first 20 violation examples with source row numbers. A missing required
+match counts as an additional violation.
 
 ### User-defined criteria
 
@@ -406,12 +451,41 @@ The evaluator checks the process memory budget and a 20-second time budget
 between reads and operations. A single pandas operation can finish before the
 next check. Calculations run on demand and are private to the active session.
 
-Use **Save as new suite** to share a named suite and **Save suite** to publish
-a new revision. The shared file is `local_data/criteria_suites.sqlite3` under the app
+Use **New suite** to start with no criteria, **Save as new suite** to share a
+copy, and **Save suite** to publish a new revision. Saved suites may contain
+zero to 50 criteria. Enable at least one criterion before running verification.
+Use **Delete suite** to remove a saved suite for everyone on the server.
+The built-in **Timing and power** suite is always available.
+The shared file is `local_data/criteria_suites.sqlite3` under the app
 installation. The service account needs write access to that directory. Use
 **Reload saved suite** to retrieve a concurrent update before editing the latest
-revision. Runs against a draft include that draft's exact settings and base
-revision in the report.
+revision. If another session deletes a suite, you can save your draft under a new
+name. Runs against a draft include that draft's exact settings and base revision
+in the report, when one exists.
+
+### Suite deletion password
+
+On the server, edit `criteria_password.txt` in the project folder next to
+`run_server.py`. Enter one nonblank ASCII line containing the password.
+The service account must be able to read the file. The app checks the current
+file whenever a deletion is confirmed, so a server restart is unnecessary.
+The password is required when removing a criterion from a published or built-in
+suite, when saving a revision that removes previously saved criteria, and when
+deleting a saved suite. The first check protects the draft and the second check
+protects the shared revision if the password changes before saving.
+Creating, copying, renaming and editing suites, removing a newly added unsaved
+criterion, and running verification do not require a password.
+
+An empty, missing, invalid or unreadable file permits deletion after an explicit
+confirmation, with a warning in the dialog. The supplied file starts empty.
+To avoid a temporary empty file during a password change, write the new ASCII
+password to a temporary file in the same directory, then replace
+`criteria_password.txt` with that file in one operation (for example, use
+`os.replace`). The file can be tracked by Git, so a committed password will be
+visible in repository history.
+
+Back up `local_data/criteria_suites.sqlite3` before upgrading. Older dashboard
+versions cannot load the saved suite list once it contains an empty suite.
 
 To add a template, register an `Evaluator` and its `Parameter` definitions in
 `framework/criteria.py`. The registry supplies the editor fields and column

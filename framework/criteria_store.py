@@ -1,6 +1,7 @@
 """Shared suite definitions. Verification results stay in session state."""
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from hmac import compare_digest
 import json
 from pathlib import Path
 import sqlite3
@@ -9,10 +10,29 @@ from uuid import uuid4
 from framework.criteria import Criterion, STARTER, Suite, name_value, validate_suite
 
 STORE_PATH = Path(__file__).resolve().parent.parent / "local_data" / "criteria_suites.sqlite3"
+PASSWORD_PATH = STORE_PATH.parent.parent / "criteria_password.txt"
 
 
 class SuiteError(ValueError):
     pass
+
+
+def deletion_password():
+    """An absent or invalid password file enables confirmation-only deletion."""
+    try:
+        lines = PASSWORD_PATH.read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    return lines[0] if len(lines) == 1 and lines[0].strip() else None
+
+
+def authorize_deletion(password, expected_protection):
+    # Read again at submission, so an open dialog cannot use an old password.
+    current = deletion_password()
+    if (current is not None) != expected_protection:
+        raise SuiteError("Password protection changed. Please review and confirm again.")
+    if current is not None and not compare_digest(password.encode("utf-8"), current.encode("ascii")):
+        raise SuiteError("Incorrect deletion password.")
 
 
 class SuiteStore:
@@ -52,10 +72,13 @@ class SuiteStore:
         with self.connect() as db:
             rows = db.execute("SELECT id, revision, name, criteria FROM suites ORDER BY name_key").fetchall()
         try:
-            return [
-                Suite(id_, revision, name, validate_suite(name, [Criterion(**rule) for rule in json.loads(payload)]))
-                for id_, revision, name, payload in rows
-            ]
+            suites = []
+            for id_, revision, name, payload in rows:
+                rules = json.loads(payload)
+                if not isinstance(rules, list):
+                    raise ValueError("Expected a list of criteria.")
+                suites.append(Suite(id_, revision, name, validate_suite(name, [Criterion(**rule) for rule in rules])))
+            return suites
         except (ValueError, TypeError, AttributeError) as error:
             raise SuiteError("The shared suite store contains an invalid definition.") from error
 
@@ -79,3 +102,12 @@ class SuiteStore:
                 if cursor.rowcount != 1:
                     raise SuiteError("This suite changed. Reload the saved suite before updating it.")
         return Suite(id_, revision, name, criteria)
+
+    def delete(self, suite):
+        if suite.id == STARTER.id:
+            raise SuiteError("The built-in suite cannot be deleted.")
+        with self.connect(write=True) as db:
+            cursor = db.execute("DELETE FROM suites WHERE id = ? AND revision = ?",
+                                (suite.id, suite.revision))
+            if cursor.rowcount != 1:
+                raise SuiteError("This suite changed or was deleted. Reload before deleting it.")

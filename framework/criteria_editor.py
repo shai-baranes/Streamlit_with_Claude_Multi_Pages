@@ -2,13 +2,19 @@
 from dataclasses import replace
 from decimal import localcontext
 import json
+from uuid import uuid4
 
-from framework.criteria import (BLOCKED, DECIMAL_PRECISION, FAIL, PASS, RESPONSE_CONDITIONS, RESPONSE_TIMING_MODES,
+import pandas as pd
+import streamlit
+
+from framework.criteria import (BLOCKED, DECIMAL_PRECISION, FAIL, PASS, STARTER, RESPONSE_CONDITIONS, RESPONSE_TIMING_MODES,
                                 RULES, TRIGGER_CONDITIONS, Criterion, channel_state_suggestions,
-                                default_criterion, expected_condition, format_response_interval, response_interval,
+                                combination_suggestions, combination_value, default_criterion, expected_condition,
+                                format_response_interval, response_interval,
                                 run_draft_criterion, run_preparation, validate_criterion)
 from framework.criteria_expression import (CODE_LIMIT, GROUP_REDUCTIONS, MESSAGE_LIMIT, SERIES_METHODS,
                                            STRING_METHODS, strip_debug_prints)
+from framework.criteria_store import SuiteError, authorize_deletion, deletion_password
 
 EXAMPLES = {
     "sampling": "Check the gap between consecutive timestamps. A 10 ms target with 10% tolerance accepts 9–11 ms.",
@@ -16,6 +22,7 @@ EXAMPLES = {
     "trigger_response": "Check whether one channel responds within a time limit each time another channel triggers.",
     "range": "Check every reading against inclusive limits. Optionally require a reading within a narrower range.",
     "allowed": "Allow OFF, ON, and FAULT while requiring OFF and ON to appear at least once.",
+    "allowed_combinations": "Check that component versions or other values coexist in an approved combination.",
 }
 FIELD_PAIRS = {"target": "tolerance", "before": "after", "lower": "upper",
                "expected_lower": "expected_upper"}
@@ -38,6 +45,9 @@ def initialize_rule_fields(st, rule, prefix):
         st.set_widget_value(prefix + "require_expected_range", rule.options.get("expected_lower") is not None)
     for field in RULES[rule.kind].parameters:
         value = rule.options.get(field.key, field.default)
+        if field.kind == "combinations":
+            initialize_combination_table(st, rule.options["columns"], value)
+            continue
         if field.kind == "column":
             value = value or None
         elif field.kind == "columns":
@@ -85,6 +95,8 @@ def edit_parameters(st, kind, prefix, dataset):
         return edit_trigger_response(st, fields, prefix, dataset, report_time)
     if kind == "custom":
         return edit_custom_parameters(st, fields, prefix, dataset)
+    if kind == "allowed_combinations":
+        return edit_combinations(st, fields, prefix, dataset)
     for key, field in fields.items():
         if key in options:
             continue
@@ -120,6 +132,113 @@ def edit_parameters(st, kind, prefix, dataset):
                     options[partner] = edit_parameter(st, fields[partner], prefix, dataset.available, report_time)
         else:
             options[key] = edit_parameter(st, field, prefix, dataset.available, report_time)
+    return options
+
+
+def initialize_combination_table(st, columns, rows):
+    # A dynamic data editor stores edits relative to its original input. Remount
+    # it when the column selection or explicitly imported rows change.
+    st.session_state["combination_table"] = {
+        "columns": tuple(columns), "base": tuple(rows), "rows": tuple(rows),
+        "key": f"widget:{st.scope}:combination_table:{uuid4().hex}",
+    }
+
+
+def edit_combinations(st, fields, prefix, dataset):
+    selected = st.session_state[prefix + "columns"]
+    choices = list(dict.fromkeys([*dataset.available, *selected]))
+    columns = tuple(st.multiselect(
+        fields["columns"].label, choices, key=prefix + "columns",
+        format_func=lambda name: name if name in dataset.available else f"{name} (missing in this CSV)",
+    ))
+    require_match = st.checkbox(
+        fields["require_match"].label, key=prefix + "require_match",
+        help="When unchecked, a CSV with data rows but no complete combination can pass.",
+    )
+    allow_switching = st.checkbox(
+        fields["allow_switching"].label, key=prefix + "allow_switching",
+        help="When unchecked, the first complete approved row sets the expected values for the session.",
+    )
+    options = {"columns": columns, "combinations": (), "require_match": require_match,
+               "allow_switching": allow_switching}
+    discovery_key = dataset.version, columns
+    discovery = st.session_state.get("combination_discovery")
+    if discovery is not None and discovery[0] != discovery_key:
+        st.session_state.pop("combination_discovery")
+        discovery = None
+    if len(columns) < 2:
+        st.caption("Choose at least two participating columns.")
+        return options
+
+    table = st.session_state["combination_table"]
+    if columns != table["columns"]:
+        previous = [dict(zip(table["columns"], row)) for row in table["rows"]]
+        initialize_combination_table(st, columns, [tuple(row.get(column, "") for column in columns)
+                                                   for row in previous])
+    elif table["key"] not in st.target.session_state:
+        # Switching templates can remove the editor's widget state. Restore
+        # the latest draft as a new immutable editor input.
+        initialize_combination_table(st, columns, table["rows"])
+    table = st.session_state["combination_table"]
+    st.markdown("**Approved combinations**")
+    st.caption("Add or paste one complete combination per row. Values are case-sensitive. "
+               "Incomplete CSV rows (including NULL, NA, NaN and N/A) are skipped.")
+    # Use internal field names so arbitrary CSV names, including _index, can
+    # safely appear as editable column labels.
+    field_names = [f"value_{index}" for index in range(len(columns))]
+    base = pd.DataFrame(table["base"], columns=field_names, dtype="string")
+    edited = st.data_editor(
+        base, key=table["key"], hide_index=True, num_rows="dynamic",
+        column_config={key: st.column_config.TextColumn(label=column, width="medium")
+                       for key, column in zip(field_names, columns)},
+    )
+    rows = tuple(tuple(value if isinstance(value, str) else "" for value in row)
+                 for row in edited.itertuples(index=False, name=None))
+    table["rows"] = rows
+    options["combinations"] = rows
+
+    missing = set(columns) - set(dataset.available)
+    if st.button("Find combinations in CSV", disabled=bool(missing)):
+        st.session_state.pop("combination_discovery", None)
+        discovery = None
+        try:
+            with st.spinner("Reading complete combinations from the CSV…"):
+                suggestions = combination_suggestions(dataset, columns)
+        except (ValueError, OSError) as error:
+            st.warning(f"CSV suggestions are unavailable. {error}")
+        else:
+            discovery = discovery_key, suggestions
+            st.session_state["combination_discovery"] = discovery
+            st.set_widget_value(prefix + "suggestions", [])
+    if missing:
+        st.caption("CSV discovery requires all participating columns to be present.")
+    if discovery is not None:
+        suggestions = discovery[1]
+        if suggestions.limited:
+            st.caption("Some combinations are omitted from suggestions. You can enter them manually.")
+        if not suggestions.values:
+            st.caption("No complete combinations available to suggest.")
+        else:
+            def label(index):
+                values = suggestions.values[index]
+                return f"{index + 1}. " + ", ".join(f"{column}={value!r}" for column, value in zip(columns, values))
+
+            indices = st.multiselect(
+                "Combinations found in CSV", list(range(len(suggestions.values))), format_func=label,
+                key=prefix + "suggestions", placeholder="Select combinations to approve",
+            )
+            if st.button("Add selected combinations", disabled=not indices):
+                # Discard only empty placeholders. Keep partial rows and explicit
+                # null markers so validation can identify entries needing attention.
+                nonempty_rows = tuple(row for row in rows if any(value.strip() for value in row))
+                existing = {tuple(map(combination_value, row)) for row in nonempty_rows}
+                additions = tuple(suggestions.values[index] for index in indices
+                                  if suggestions.values[index] not in existing)
+                if additions or nonempty_rows != rows:
+                    initialize_combination_table(st, columns, nonempty_rows + additions)
+                    st.rerun()
+                else:
+                    st.caption("The selected combinations are already in the table.")
     return options
 
 
@@ -402,14 +521,50 @@ def edit_trigger_response(st, fields, prefix, dataset, report_time):
 def dismiss_editor(st):
     st.session_state.pop("dialog", None)
     st.session_state.pop("preparation_preview", None)
+    st.session_state.pop("combination_table", None)
+    st.session_state.pop("combination_discovery", None)
+    clear_deletion_prompt(st)
 
 
-def commit_draft(st, draft, criteria, selected):
+def clear_deletion_prompt(st):
+    st.session_state.pop("deletion_protection", None)
+    key = st.session_state.pop("deletion_input_key", None)
+    if key is not None:
+        streamlit.session_state.pop(key, None)
+
+
+def criterion_origins(st, draft):
+    # The draft tracks original row positions, so renames do not count as
+    # deletions and adding another row cannot conceal a removed saved row.
+    origins = st.session_state.get("criterion_origins")
+    if origins is None or len(origins) != len(draft.criteria):
+        # Older live drafts may lack row origins. Treat unknown rows as
+        # potentially published until the user loads or saves a fresh revision.
+        unknown = -1 if st.session_state["base_suite"].criteria else None
+        return (unknown,) * len(draft.criteria)
+    return origins
+
+
+def removed_criteria(st, draft):
+    base = st.session_state["base_suite"]
+    origins = set(criterion_origins(st, draft))
+    return [rule.name for i, rule in enumerate(base.criteria) if i not in origins]
+
+
+def commit_draft(st, draft, criteria, selected, *, origins=None):
     st.session_state["draft"] = replace(draft, criteria=tuple(criteria))
+    if origins is not None:
+        st.session_state["criterion_origins"] = tuple(origins)
     st.session_state["criteria_selection"] = selected
     st.session_state["criteria_table_revision"] = st.session_state.get("criteria_table_revision", 0) + 1
     dismiss_editor(st)
     st.rerun()
+
+
+def open_remove(st, index):
+    open_rule(st, index)
+    st.session_state["dialog"] = "remove"
+    st.session_state["confirm_remove"] = True
 
 
 def rule_editor(st, draft, dataset):
@@ -419,12 +574,28 @@ def rule_editor(st, draft, dataset):
     with st.container(key="criteria-editor"):
         if st.session_state["confirm_remove"]:
             st.text(f'Remove “{rules[index].name}” from this suite draft?')
+            origins = list(criterion_origins(st, draft))
+            # A row inherited from a published suite requires authorization
+            # before it disappears from the draft, even if it has been edited.
+            prompt = deletion_prompt(st) if origins[index] is not None else None
             with st.container(horizontal=True):
                 if st.button("Confirm removal", type="primary"):
-                    rules.pop(index)
-                    commit_draft(st, draft, rules, min(index, len(rules) - 1))
+                    try:
+                        if prompt is not None:
+                            confirm_deletion(prompt)
+                    except SuiteError as error:
+                        st.error(str(error))
+                    else:
+                        rules.pop(index)
+                        origins.pop(index)
+                        selected = min(index, len(rules) - 1) if rules else None
+                        commit_draft(st, draft, rules, selected, origins=origins)
                 if st.button("Keep criterion"):
-                    st.session_state["confirm_remove"] = False
+                    if st.session_state["dialog"] == "remove":
+                        dismiss_editor(st)
+                    else:
+                        st.session_state["confirm_remove"] = False
+                        clear_deletion_prompt(st)
                     st.rerun()
             return
 
@@ -458,8 +629,7 @@ def rule_editor(st, draft, dataset):
             if st.button("Cancel"):
                 dismiss_editor(st)
                 st.rerun()
-            if not adding and st.button("Remove criterion", type="tertiary", disabled=len(rules) <= 1,
-                                        help="A suite needs at least one criterion." if len(rules) <= 1 else None):
+            if not adding and st.button("Remove criterion", type="tertiary"):
                 st.session_state["confirm_remove"] = True
                 st.rerun()
 
@@ -499,7 +669,8 @@ def rule_editor(st, draft, dataset):
             if removed_prints:
                 st.session_state["criterion_notice"] = "Debug print() statements were removed from the criterion."
             if adding:
-                commit_draft(st, draft, [*rules, checked], len(rules))
+                commit_draft(st, draft, [*rules, checked], len(rules),
+                             origins=(*criterion_origins(st, draft), None))
             elif checked != rules[index]:
                 rules[index] = checked
                 commit_draft(st, draft, rules, index)
@@ -520,16 +691,49 @@ def open_save(st, draft, *, copy):
     st.session_state["dialog"] = "copy" if copy else "save"
 
 
+def deletion_prompt(st):
+    protected = deletion_password() is not None
+    previous = st.session_state.get("deletion_protection", protected)
+    st.session_state["deletion_protection"] = protected
+    changed = previous != protected
+    if changed:
+        st.warning("Password protection changed. Please review and confirm again.")
+    if not protected:
+        st.warning("Deletion password protection is off. Confirm only if you want to proceed.")
+        return "", protected, changed
+    # Use a plain widget so the password is never copied into persistent page values.
+    key = st.session_state.setdefault("deletion_input_key", f"criteria-password:{uuid4().hex}")
+    password = streamlit.text_input("Deletion password", type="password", key=key)
+    return password, protected, changed
+
+
+def confirm_deletion(prompt):
+    password, protected, changed = prompt
+    if changed:
+        raise SuiteError("Password protection changed. Please confirm again.")
+    authorize_deletion(password, protected)
+
+
 def suite_editor(st, draft, store, *, copy):
     with st.container(key="criteria-editor"):
         st.caption("Saved suites are available to other sessions on this server." if copy
                    else f"Save the draft as a new revision of {draft.name}.")
         name = st.text_input("Shared suite name", key="suite_name", max_chars=120)
+        removed = [] if copy else removed_criteria(st, draft)
+        prompt = None
+        if removed:
+            st.text("Saving removes these criteria for everyone on this server:")
+            for criterion in removed:
+                st.text(criterion)
+            prompt = deletion_prompt(st)
         notice = st.empty()
         with st.container(horizontal=True):
             if st.button("Save new suite" if copy else "Save changes", type="primary"):
                 try:
-                    written = store.save(name, draft.criteria, previous=None if copy else draft)
+                    if prompt is not None:
+                        confirm_deletion(prompt)
+                    written = store.save(name, draft.criteria,
+                                         previous=None if copy else st.session_state["base_suite"])
                 except ValueError as error:
                     notice.error(str(error))
                 else:
@@ -539,3 +743,24 @@ def suite_editor(st, draft, store, *, copy):
             if st.button("Cancel"):
                 dismiss_editor(st)
                 st.rerun()
+
+
+def delete_suite_editor(st, store):
+    base = st.session_state["base_suite"]
+    st.text(f'Delete “{base.name}” (revision {base.revision})?')
+    st.caption("This removes the saved suite for everyone on this server and discards your draft.")
+    prompt = deletion_prompt(st)
+    with st.container(horizontal=True):
+        if st.button("Confirm deletion", type="primary"):
+            try:
+                confirm_deletion(prompt)
+                store.delete(base)
+            except SuiteError as error:
+                st.error(str(error))
+            else:
+                st.session_state["saved_suite"] = STARTER.id
+                dismiss_editor(st)
+                st.rerun()
+        if st.button("Cancel"):
+            dismiss_editor(st)
+            st.rerun()

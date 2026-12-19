@@ -54,7 +54,7 @@ def test_pages_sample(page, monkeypatch):
     # AppTest creates a fresh component registry even when a prior export imported this module.
     monkeypatch.delitem(sys.modules, 'framework.measured_chart', raising=False)
     app = AppTest.from_file(str(page))
-    app.session_state['df_full'] = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
+    app.session_state['df_full'] = load_projection(ROOT / 'synthetic_sales_data_real_header.csv', ALWAYS_LOAD_COLUMNS)
     app.run(timeout=30)
     assert not app.exception
 
@@ -87,7 +87,7 @@ def test_engineering_explorer_starts_with_horizontal_aggregation_controls():
     page = ROOT / "pages" / "0_🔧_Engineering_Explorer.py"
     app = AppTest.from_file(str(page))
     app.session_state["df_full"] = load_projection(
-        ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS
+        ROOT / "synthetic_sales_data_real_header.csv", ALWAYS_LOAD_COLUMNS
     )
     app.run(timeout=30)
 
@@ -109,7 +109,7 @@ def test_engineering_chart_range_survives_numeric_to_datetime_switch():
     page = ROOT / "pages" / "0_🔧_Engineering_Explorer.py"
     app = AppTest.from_file(str(page))
     app.session_state["df_full"] = load_projection(
-        ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS
+        ROOT / "synthetic_sales_data_real_header.csv", ALWAYS_LOAD_COLUMNS
     )
     app.run(timeout=30)
 
@@ -136,7 +136,7 @@ def test_engineering_chart_treats_numeric_years_as_calendar_dates():
     page = ROOT / "pages" / "0_🔧_Engineering_Explorer.py"
     app = AppTest.from_file(str(page))
     app.session_state["df_full"] = load_projection(
-        ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS
+        ROOT / "synthetic_sales_data_real_header.csv", ALWAYS_LOAD_COLUMNS
     )
     app.run(timeout=30)
 
@@ -238,7 +238,7 @@ for name in ['first.py', 'second.py']:
 def test_stacked_selection_and_initial_mode():
     page = next((ROOT / 'pages').glob('*Stacked_Values_Enhanced.py'))
     app = AppTest.from_file(str(page))
-    app.session_state['df_full'] = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
+    app.session_state['df_full'] = load_projection(ROOT / 'synthetic_sales_data_real_header.csv', ALWAYS_LOAD_COLUMNS)
     app.run()
     assert next(w for w in app.selectbox if w.label == 'View mode').value == 'Stacked by Left'
     next(w for w in app.multiselect if w.label == 'Select columns to display').set_value(['Region']).run()
@@ -254,7 +254,7 @@ def test_stacked_selection_and_initial_mode():
 )
 def test_stacked_exclusion_survives_full_mode_round_trip(page_name):
     app = AppTest.from_file(str(ROOT / "pages" / page_name))
-    sample = "synthetic_sales_data_real_header.csv" if "Seconds" in page_name else "synthetic_sales_data.csv"
+    sample = "synthetic_sales_data_real_header.csv" if "Seconds" in page_name else "synthetic_sales_data_real_header.csv"
     app.session_state["df_full"] = load_projection(
         ROOT / sample, [*ALWAYS_LOAD_COLUMNS, "% Time"]
     )
@@ -295,7 +295,7 @@ from utils import sidebar_filters
 st.metric('Rows', len(sidebar_filters(st.session_state['df_full'])))
 '''
     app = AppTest.from_string(script)
-    frame = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
+    frame = load_projection(ROOT / 'synthetic_sales_data_real_header.csv', ALWAYS_LOAD_COLUMNS)
     app.session_state['df_full'] = frame
     app.run().run()
     assert not app.exception
@@ -309,7 +309,7 @@ from utils import sidebar_filters
 st.dataframe(sidebar_filters(st.session_state['df_full']))
 '''
     app = AppTest.from_string(script)
-    frame = load_projection(ROOT / 'synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS).head(3).copy()
+    frame = load_projection(ROOT / 'synthetic_sales_data_real_header.csv', ALWAYS_LOAD_COLUMNS).head(3).copy()
     frame.loc[0, 'Region'] = None
     frame['Revenue'] = 10.0
     app.session_state['df_full'] = frame

@@ -14,11 +14,9 @@ def source(text, session=None):
     return data.save_source(io.BytesIO(text.encode()), session or str(uuid.uuid4()))
 
 def test_sample_regression():
-    frame = data.load_projection('synthetic_sales_data.csv', ALWAYS_LOAD_COLUMNS)
-    with open('synthetic_sales_data.csv', 'rb') as sample:
-        while sample.peek(1).startswith(b'%'):
-            sample.readline()
-        expected = pd.read_csv(sample)
+    frame = data.load_projection('synthetic_sales_data_real_header.csv', ALWAYS_LOAD_COLUMNS)
+    # The fixture has five stamp lines followed by the actual % Time header.
+    expected = pd.read_csv('synthetic_sales_data_real_header.csv', skiprows=5, usecols=ALWAYS_LOAD_COLUMNS)
     expected['Date'] = pd.to_datetime(expected.Date, dayfirst=True)
     expected = expected.sort_values('Date', kind='stable').reset_index(drop=True)
     pd.testing.assert_frame_equal(frame, expected)

@@ -173,10 +173,10 @@ def render():
         except Exception as error:
             st.error(f'Upload failed: {error}')
     if sample_clicked:
-        with Path('synthetic_sales_data.csv').open('rb') as source:
+        with Path('synthetic_sales_data_real_header.csv').open('rb') as source:
             path, header = stage_source(source, st.session_state.session_id)
         st.session_state.update(pending_source=path, pending_header=(path, header))
-        st.session_state.pending_name = 'synthetic_sales_data.csv'
+        st.session_state.pending_name = 'synthetic_sales_data_real_header.csv'
         st.session_state.cli_load_all_active = False
     if pending_name := st.session_state.get('pending_name'):
         # Plain text keeps unusual filenames from being interpreted as Markdown.

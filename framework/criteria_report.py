@@ -43,7 +43,8 @@ def render_report(run: Verification) -> str:
     rules = escape(json.dumps([asdict(rule) for rule in run.suite.criteria], ensure_ascii=False, indent=2))
     source = escape(run.filename)
     suite = escape(run.suite.name)
-    origin = "draft based on revision" if run.draft else "revision"
+    origin = ("unsaved draft" if run.suite.revision == 0 else
+              f"{'draft based on revision' if run.draft else 'revision'} {run.suite.revision}")
     rows = f"{run.rows:,} data rows read" if run.rows is not None else "No data rows read"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -57,7 +58,7 @@ th,td {{padding:.5rem .65rem; text-align:start; border-bottom:1px solid #cbd5e1}
 details {{margin:.65rem 0}} summary {{cursor:pointer}} .verdict {{padding:.25rem .55rem; border-radius:.3rem}}
 </style></head><body>
 <h1>Criteria Verification</h1>
-<p>{source} · {suite} · {origin} {run.suite.revision} · {run.timestamp:%Y-%m-%d %H:%M:%S UTC}</p>
+<p>{source} · {suite} · {origin} · {run.timestamp:%Y-%m-%d %H:%M:%S UTC}</p>
 <p><strong class="verdict" style="{STATUS_STYLE[run.status]}">{run.status}</strong> · {rows} · Original CSV order</p>
 <h2>Results</h2><div class="table">{result_table}</div>
 <h2>Evidence</h2><p>Up to {EVIDENCE_LIMIT} examples per criterion. Data row numbers exclude headers and metadata.</p>

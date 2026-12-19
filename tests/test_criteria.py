@@ -28,12 +28,20 @@ def dataset(tmp_path, text, columns=(), seconds_range=None, name="source.csv"):
 
 def test_sample_complete_source_even_with_projection():
     path = ROOT / "synthetic_sales_data_real_header.csv"
-    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 20))
+    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))
     run = verify(active, STARTER, chunk_rows=13)
-    assert len(active.frame) < run.rows == 1500
-    assert run.status == PASS
-    assert "1,499 intervals" in run.results[0].observed
-    assert "121, 141, 161, 181" in run.results[1].observed
+    assert len(active.frame) == 201 < run.rows == 1501
+    assert run.status == FAIL
+    cadence, power = run.results
+    # The initial zero-coordinate row repeats the first timestamp, and the
+    # final source timestamp gives an 18.289 ms interval.
+    assert cadence.status == FAIL and cadence.violations == 2
+    assert "1,500 intervals" in cadence.observed
+    assert [item["Issue"] for item in cadence.evidence] == ["Duplicate timestamp", "Interval outside limits"]
+    assert [item["Data row"] for item in cadence.evidence] == [2, 1501]
+    assert [item["Delta (ms)"] for item in cadence.evidence] == ["0", "18.289"]
+    assert power.status == PASS and power.violations == 0
+    assert "122, 142, 162, 182" in power.observed
 
 
 def test_sampling_boundaries_original_order_and_missing_columns(tmp_path):
@@ -131,18 +139,18 @@ def test_trigger_response_condition_pairs(
 def test_trigger_response_sample_exact_deadline(deadline, status):
     path = ROOT / "synthetic_sales_data_real_header.csv"
     # The sample events remain available even when outside the loaded projection.
-    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 20))
+    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))
     run = response_run(active, trigger_channel="Power_1", response_channel="Power_2",
                        response_value="ON", trigger_start="OFF", response_start="OFF", deadline=deadline)
     result, = run.results
-    assert run.rows == 1500 and result.status == status
+    assert run.rows == 1501 and result.status == status
     if status == PASS:
-        assert "200 ms" in result.observed and "121 → 141" in result.observed
+        assert "200 ms" in result.observed and "122 → 142" in result.observed
     else:
         assert result.violations == 1
         evidence, = result.evidence
         assert evidence["Issue"] == "Response too late"
-        assert evidence["Trigger row"] == 121 and evidence["Data row"] == 141
+        assert evidence["Trigger row"] == 122 and evidence["Data row"] == 142
         assert evidence["Elapsed (ms)"] == "200"
         assert "Response too late" in render_report(run)
 
@@ -787,6 +795,9 @@ def test_verification_page_draft_save_and_private_results(tmp_path, monkeypatch)
 
 def test_add_template_preview_and_confirm_removal(tmp_path, monkeypatch):
     monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    password.write_text("test-secret", encoding="ascii")
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
     app = AppTest.from_file(str(PAGE))
     app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
     app.run()
@@ -804,9 +815,265 @@ def test_add_template_preview_and_confirm_removal(tmp_path, monkeypatch):
     widget(app, "button", "Keep criterion").click().run()
     assert widget(app, "text_input", "Criterion name").value == "Numeric range"
     widget(app, "button", "Remove criterion").click().run()
+    assert all(item.label != "Deletion password" for item in app.text_input)
     widget(app, "button", "Confirm removal").click().run()
     assert app.dataframe[0].value["Criterion"].tolist() == ["100 Hz sampling", "Power-on sequence"]
     assert not app.exception
+
+
+def combination_rule(**options):
+    return Criterion("Versions", "allowed_combinations", {
+        "columns": ("Controller", "Firmware", "Sensor"),
+        "combinations": (("01", "2.10", "v3"), ("02", "2.20", "V3")),
+        "require_match": True, "allow_switching": False, **options,
+    })
+
+
+@pytest.mark.parametrize("switching", [False, True])
+@pytest.mark.parametrize("chunk_rows", [1, 3, 100])
+def test_allowed_combinations_source_order(tmp_path, monkeypatch, switching, chunk_rows):
+    source = dataset(tmp_path, "% Report details\n% Time,Controller,Firmware,Sensor\n"
+                     "0,wrong,NULL,wrong\n"
+                     "1,01,2.20,v3\n"       # Unapproved; cannot establish the baseline.
+                     "2, 01 ,2.10,v3\n"     # First approved row.
+                     "3,02,2.20,NaN\n"      # Incomplete even after the baseline.
+                     "4,02,2.20,V3\n"       # Approved switch.
+                     "5,01,2.10,v3\n"
+                     "6,1,2.10,v3\n"        # Leading zero differs.
+                     "7,01,2.1,v3\n"        # Decimal spelling differs.
+                     "8,01,2.10,V3\n",      # Case differs.
+                     ["% Time"], (0, 0))
+    rule = combination_rule(allow_switching=switching)
+    single_column = Criterion("Controller", "allowed", {"column": "Controller", "values": ("01",)})
+    scans = []
+    reader = criteria._read_csv_chunks
+
+    def tracked(*args, **kwargs):
+        scans.append(kwargs["usecols"])
+        return reader(*args, **kwargs)
+
+    monkeypatch.setattr(criteria, "_read_csv_chunks", tracked)
+    run = verify(source, Suite("test", 1, "Versions", (rule, single_column)), chunk_rows=chunk_rows)
+    assert len(source.frame) == 1 and run.rows == 9
+    assert scans == [["Controller", "Firmware", "Sensor"]]
+    result = run.results[0]
+    assert result.status == FAIL and result.violations == (4 if switching else 5)
+    assert "7 complete rows checked" in result.observed and "2 incomplete rows skipped" in result.observed
+    assert f"{3 if switching else 2} successful matches" in result.observed
+    assert [item["Data row"] for item in result.evidence] == ([2, 7, 8, 9] if switching else [2, 5, 7, 8, 9])
+    assert result.evidence[0]["Issue"] == "Unapproved combination"
+    if switching:
+        assert "Baseline" not in result.observed
+    else:
+        assert "Baseline at data row 3" in result.observed
+        assert result.evidence[1]["Issue"] == "Approved combination changed"
+        assert result.evidence[1]["Earlier row"] == 3
+        assert "Controller='01'" in result.evidence[1]["Expected"]
+    report = render_report(run)
+    assert "Unapproved combination" in report and "2 incomplete rows skipped" in report
+
+
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("switching", [False, True])
+def test_allowed_combinations_optional_complete_row(tmp_path, required, switching):
+    rule = combination_rule(require_match=required, allow_switching=switching)
+    suite = Suite("test", 1, "Versions", (rule,))
+    header = "Controller,Firmware,Sensor\n"
+    incomplete = dataset(tmp_path, header + ",,\nNA,n/a,NaN\n01, ,v3\nNULL,2.10,v3\n",
+                         ["Controller"])
+    result, = verify(incomplete, suite, chunk_rows=1).results
+    assert result.status == (FAIL if required else PASS)
+    assert result.violations == int(required)
+    assert "4 incomplete rows skipped" in result.observed
+    if required:
+        assert result.evidence == ({"Issue": "No complete approved combination observed"},)
+    empty = dataset(tmp_path, header, ["Controller"], name="empty.csv")
+    assert verify(empty, suite).status == (FAIL if required else BLOCKED)
+    absent = dataset(tmp_path, "Controller,Firmware\n01,2.10\n", ["Controller"], name="absent.csv")
+    assert verify(absent, suite).status == BLOCKED
+    good = dataset(tmp_path, header + "01,2.10,v3\n02,2.20,V3\n", ["Controller"], name="good.csv")
+    assert verify(good, suite, chunk_rows=1).status == (PASS if switching else FAIL)
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_allowed_combinations_missing_match_and_evidence_limit(tmp_path, required):
+    source = dataset(tmp_path, "Controller,Firmware,Sensor\n" + "01,<script>,v3\n" * 25,
+                     ["Controller"])
+    rule = combination_rule(require_match=required)
+    run = verify(source, Suite("test", 1, "Versions", (rule,)), chunk_rows=2)
+    result, = run.results
+    assert result.status == FAIL and result.violations == 25 + int(required)
+    assert len(result.evidence) == 20 and result.evidence[-1]["Data row"] == 20
+    assert ("No complete approved combination observed" in result.observed) == required
+    html = render_report(run)
+    assert f"20 of {25 + int(required)} violations" in html
+    assert "&lt;script&gt;" in html and "<script>" not in html
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"columns": ("Controller",)}, "at least two"),
+    ({"columns": ("Controller", "Controller")}, "duplicates"),
+    ({"combinations": ()}, "at least one approved"),
+    ({"combinations": (("01", "2.10"),)}, "one value per"),
+    ({"combinations": (("01", "2.10", None),)}, "nonblank text"),
+    ({"combinations": (("01", "2.10", " n/A "),)}, "null markers"),
+    ({"combinations": (("01", "2.10", "v3"), (" 01 ", "2.10", "v3"))}, "duplicates"),
+    ({"combinations": ((1, "2.10", "v3"),)}, "nonblank text"),
+    ({"allow_switching": "false"}, "true or false"),
+    ({"require_match": 1}, "true or false"),
+])
+def test_validate_allowed_combinations(changes, message):
+    if changes.get("columns") == ("Controller",):
+        changes = {**changes, "combinations": (("01",),)}
+    with pytest.raises(ValueError, match=message):
+        criteria.validate_criterion(combination_rule(**changes))
+
+
+def test_combination_suggestions_full_source_and_limits(tmp_path, monkeypatch):
+    source = dataset(tmp_path, "% Time,Controller,Firmware,Sensor\n"
+                     "0,NA,2.10,v3\n1,01,2.10,v3\n2, 01 ,2.10,v3\n"
+                     "3,01,2.10,V3\n4,02,2.20,V3\n",
+                     ["% Time"], (0, 0))
+    columns = ("Sensor", "Controller", "Firmware")
+    all_values = (("v3", "01", "2.10"), ("V3", "01", "2.10"), ("V3", "02", "2.20"))
+    assert criteria.combination_suggestions(source, columns) == criteria.CombinationSuggestions(all_values, False)
+    monkeypatch.setattr(criteria, "MAX_PREVIEW", 2)
+    assert criteria.combination_suggestions(source, columns) == criteria.CombinationSuggestions(all_values[:2], True)
+    with pytest.raises(ValueError, match="present"):
+        criteria.combination_suggestions(source, ("Sensor", "Absent"))
+
+
+def test_allowed_combinations_editor_and_shared_suite(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, "Controller,Firmware,Sensor\n"
+                     "01,2.10,v3\n02,2.20,V3\n01,2.10,NA\n", ["Controller"])
+    scans = []
+    discover = criteria_editor.combination_suggestions
+
+    def record(active, columns):
+        scans.append((active.version, columns))
+        return discover(active, columns)
+
+    monkeypatch.setattr(criteria_editor, "combination_suggestions", record)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("allowed_combinations").run()
+    columns = ("Controller", "Firmware", "Sensor")
+    widget(app, "multiselect", "Participating columns").set_value(list(columns)).run()
+    require = "Require at least one complete approved row"
+    switching = "Allow switching between approved combinations"
+    assert widget(app, "checkbox", require).value
+    assert not widget(app, "checkbox", switching).value
+    assert scans == [] and not app.exception
+    widget(app, "button", "Add to suite").click().run()
+    assert any("Enter at least one approved combination" in item.value for item in app.error)
+    widget(app, "button", "Find combinations in CSV").click().run()
+    widget(app, "multiselect", "Combinations found in CSV").set_value([0, 1]).run()
+    widget(app, "button", "Add selected combinations").click().run()
+    scope = "legacy:" + PAGE.stem + ":"
+    table_key = scope + "combination_table"
+    assert app.session_state[table_key]["rows"] == (("01", "2.10", "v3"), ("02", "2.20", "V3"))
+    assert scans == [(source.version, columns)]
+    # AppTest has no public data-editor setter. Submit the same edit-state
+    # message as the browser to exercise manual cell changes and row additions.
+    editor = next(item for item in app.dataframe if item.key == app.session_state[table_key]["key"])
+    states = app._tree.get_widget_states()
+    states.widgets.append(WidgetState(id=editor.proto.id, string_value=json.dumps({
+        "edited_rows": {"0": {"value_0": "01"}},
+        "added_rows": [{"value_0": "003", "value_1": "2.30", "value_2": "v4"}],
+        "deleted_rows": [],
+    })))
+    app._run(states)
+    assert not app.exception
+    assert app.session_state[table_key]["rows"][-1] == ("003", "2.30", "v4")
+    reordered = ("Sensor", "Controller", "Firmware")
+    widget(app, "multiselect", "Participating columns").set_value(list(reordered)).run()
+    expected = (("v3", "01", "2.10"), ("V3", "02", "2.20"), ("v4", "003", "2.30"))
+    assert app.session_state[table_key]["rows"] == expected
+    assert not any(item.label == "Combinations found in CSV" for item in app.multiselect)
+    widget(app, "selectbox", "Criterion template").select("allowed").run()
+    widget(app, "selectbox", "Criterion template").select("allowed_combinations").run()
+    assert app.session_state[table_key]["rows"] == expected
+    widget(app, "checkbox", switching).check().run()
+    widget(app, "button", "Add to suite").click().run()
+    widget(app, "button", "Run verification").click().run()
+    assert app.dataframe[0].value["Result"].tolist()[-1] == PASS
+    widget(app, "button", "Save as new suite").click().run()
+    widget(app, "text_input", "Shared suite name").set_value("Component compatibility")
+    widget(app, "button", "Save new suite").click().run()
+    saved, = SuiteStore().list()
+    assert saved.criteria[-1].options == {
+        "columns": reordered, "combinations": expected, "require_match": True, "allow_switching": True,
+    }
+    other = AppTest.from_file(str(PAGE))
+    other.session_state["dataset"] = source
+    other.run()
+    widget(other, "selectbox", "Suite").select(saved.id).run()
+    assert not other.download_button
+    other.session_state[scope + "criteria_selection"] = 2
+    other.session_state[scope + "criteria_table_revision"] += 1
+    other.run()
+    widget(other, "button", "Edit selected criterion").click().run()
+    assert other.session_state[table_key]["rows"] == expected
+    assert widget(other, "checkbox", switching).value
+    widget(other, "checkbox", switching).uncheck().run()
+    widget(other, "button", "Cancel").click().run()
+    widget(other, "button", "Edit selected criterion").click().run()
+    assert widget(other, "checkbox", switching).value
+    assert scans == [(source.version, columns)]
+    assert not other.exception and not app.exception
+
+
+def test_adding_combinations_removes_only_empty_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, "Controller,Firmware,Sensor\n01,2.10,v3\n", ["Controller"])
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("allowed_combinations").run()
+    widget(app, "multiselect", "Participating columns").set_value(["Controller", "Firmware", "Sensor"]).run()
+    widget(app, "button", "Find combinations in CSV").click().run()
+    widget(app, "multiselect", "Combinations found in CSV").set_value([0]).run()
+    table_key = f"legacy:{PAGE.stem}:combination_table"
+
+    def edit_table(**edits):
+        # Send the data editor's browser-style edit payload through AppTest.
+        editor = next(item for item in app.dataframe if item.key == app.session_state[table_key]["key"])
+        states = app._tree.get_widget_states()
+        states.widgets.append(WidgetState(id=editor.proto.id, string_value=json.dumps(edits)))
+        app._run(states)
+        assert not app.exception
+
+    edit_table(added_rows=[
+        {"value_0": "custom", "value_1": "1.0", "value_2": "v1"},
+        {},
+        {"value_0": "  ", "value_1": "\t", "value_2": ""},
+        {"value_0": "partial", "value_1": "", "value_2": "N/A"},
+        {"value_0": "NULL", "value_1": "NA", "value_2": "NaN"},
+    ])
+    assert len(app.session_state[table_key]["rows"]) == 5
+    widget(app, "button", "Add selected combinations").click().run()
+    assert app.session_state[table_key]["rows"] == (
+        ("custom", "1.0", "v1"), ("partial", "", "N/A"), ("NULL", "NA", "NaN"), ("01", "2.10", "v3"),
+    )
+    widget(app, "button", "Add to suite").click().run()
+    assert any("row 2 is incomplete" in item.value and "'Firmware', 'Sensor'" in item.value
+               for item in app.error)
+
+    # Even when the selected suggestion is already approved, the import
+    # should remove blank rows while retaining corrected and complete rows.
+    edit_table(edited_rows={"1": {"value_1": "2.0", "value_2": "v2"}}, deleted_rows=[2], added_rows=[{}])
+    assert len(app.session_state[table_key]["rows"]) == 4
+    widget(app, "button", "Add selected combinations").click().run()
+    assert app.session_state[table_key]["rows"] == (
+        ("custom", "1.0", "v1"), ("partial", "2.0", "v2"), ("01", "2.10", "v3"),
+    )
+    widget(app, "button", "Add to suite").click().run()
+    assert "Allowed combinations" in app.dataframe[0].value["Criterion"].tolist()
+    assert not app.error and not app.exception
 
 
 def custom_rule(expression, *, preparation="", message="Custom check failed.", name="User-defined check"):
@@ -1381,3 +1648,200 @@ def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
     widget(app, "button", "Run verification").click().run()
     assert app.dataframe[0].value["Result"].iloc[-1] == PASS
     assert not app.exception
+
+
+def test_empty_suite_lifecycle_and_deletion_password(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    password.write_bytes(b"first-secret\r\n")
+    source = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+
+    def click(label):
+        widget(app, "button", label).click().run()
+        assert not app.exception
+
+    click("New suite")
+    assert widget(app, "button", "Run verification").disabled
+    assert widget(app, "button", "Edit selected criterion").disabled
+    assert widget(app, "button", "Delete selected criterion").disabled
+    click("Save suite")
+    widget(app, "text_input", "Shared suite name").set_value("Empty")
+    click("Save new suite")
+    saved, = SuiteStore().list()
+    assert saved.criteria == ()
+
+    click("Add criterion")
+    click("Add to suite")
+    click("Save suite")
+    assert all(item.label != "Deletion password" for item in app.text_input)
+    click("Save changes")
+    click("Run verification")
+    assert app.download_button
+    click("Delete selected criterion")
+    assert widget(app, "text_input", "Deletion password")
+    widget(app, "text_input", "Deletion password").set_value("wrong")
+    click("Confirm removal")
+    assert any("Incorrect deletion password" in item.value for item in app.error)
+    assert not widget(app, "button", "Run verification").disabled
+    widget(app, "text_input", "Deletion password").set_value("first-secret")
+    click("Confirm removal")
+    assert widget(app, "button", "Run verification").disabled
+    assert app.download_button
+    assert any("Previous verification" in item.value for item in app.subheader)
+    click("Save suite")
+    assert widget(app, "text_input", "Deletion password")
+    widget(app, "text_input", "Deletion password").set_value("wrong")
+    click("Save changes")
+    assert any("Incorrect deletion password" in item.value for item in app.error)
+    assert len(SuiteStore().list()[0].criteria) == 1
+    password.write_text("second-secret", encoding="ascii")
+    widget(app, "text_input", "Deletion password").set_value("first-secret")
+    click("Save changes")
+    assert len(SuiteStore().list()[0].criteria) == 1
+    widget(app, "text_input", "Deletion password").set_value("second-secret")
+    click("Save changes")
+    assert SuiteStore().list()[0].criteria == ()
+    assert app.download_button
+
+    click("Delete suite")
+    widget(app, "text_input", "Deletion password").set_value("wrong")
+    click("Confirm deletion")
+    assert any("Incorrect deletion password" in item.value for item in app.error)
+    assert SuiteStore().list()
+    click("Cancel")
+    click("Delete suite")
+    password.unlink()
+    click("Confirm deletion")
+    assert SuiteStore().list()
+    assert any("protection changed" in item.value for item in app.error)
+    click("Confirm deletion")
+    assert SuiteStore().list() == []
+    assert "Timing and power" in widget(app, "selectbox", "Suite").options
+
+    # A password configured while an unprotected dialog is open must be
+    # required before the deletion can proceed.
+    click("Save as new suite")
+    widget(app, "text_input", "Shared suite name").set_value("Second")
+    click("Save new suite")
+    click("Delete suite")
+    password.write_text("third-secret", encoding="ascii")
+    click("Confirm deletion")
+    assert SuiteStore().list()
+    widget(app, "text_input", "Deletion password").set_value("third-secret")
+    click("Confirm deletion")
+    assert not SuiteStore().list()
+
+
+def test_saved_deletion_tracks_origin_and_preserves_other_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    password.write_text("test-secret", encoding="ascii")
+    store = SuiteStore()
+    saved = store.save("Shared", STARTER.criteria)
+    source = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "selectbox", "Suite").select(saved.id).run()
+
+    def click(label):
+        widget(app, "button", label).click().run()
+        assert not app.exception
+
+    click("Edit selected criterion")
+    widget(app, "text_input", "Criterion name").set_value("Renamed")
+    click("Apply changes")
+    click("Save suite")
+    assert all(item.label != "Deletion password" for item in app.text_input)
+    click("Save changes")
+    updated, = store.list()
+    assert updated.criteria[0].name == "Renamed"
+    with pytest.raises(SuiteError, match="changed"):
+        store.delete(saved)
+    updated = store.save("Shared", updated.criteria, previous=updated)
+    click("Delete suite")
+    assert any("Revision 3 is available" in item.value for item in app.warning)
+    assert not any(item.label == "Confirm deletion" for item in app.button)
+    click("Reload saved suite")
+    click("Delete selected criterion")
+    widget(app, "text_input", "Deletion password").set_value("test-secret")
+    click("Confirm removal")
+    click("Add criterion")
+    click("Add to suite")
+    click("Save suite")
+    assert widget(app, "text_input", "Deletion password")
+    click("Cancel")
+    click("New suite")
+    assert widget(app, "button", "Discard and start new")
+    click("Cancel")
+    assert len(app.dataframe[0].value) == 2
+    click("Save as new suite")
+    assert all(item.label != "Deletion password" for item in app.text_input)
+    click("Cancel")
+    # Deleting from another session must not discard this unsaved draft.
+    store.delete(updated)
+    app.run()
+    assert not app.exception
+    assert "deleted" in widget(app, "selectbox", "Suite").options[-1]
+    assert len(app.dataframe[0].value) == 2
+    click("Save as new suite")
+    widget(app, "text_input", "Shared suite name").set_value("Recovered")
+    click("Save new suite")
+    assert store.list()[0].name == "Recovered"
+
+
+def test_deletion_password_configuration_and_empty_payload(tmp_path, monkeypatch):
+    password = tmp_path / "criteria_password.txt"
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    for contents in (None, b"", b"  \r\n", b"two\nlines", b"\xff"):
+        if contents is not None:
+            password.write_bytes(contents)
+        assert criteria_store.deletion_password() is None
+        criteria_store.authorize_deletion("", False)
+    password.unlink()
+    password.mkdir()  # An unreadable password path also permits confirmation alone.
+    criteria_store.authorize_deletion("", False)
+    store = SuiteStore(tmp_path / "suites.sqlite3")
+    empty = store.save("Empty", ())
+    store.save("Existing", STARTER.criteria)
+    assert empty in store.list()
+    with pytest.raises(ValueError, match="Enable at least one"):
+        verify(None, empty)
+    with pytest.raises(SuiteError, match="built-in"):
+        store.delete(STARTER)
+    with store.connect(write=True) as db:
+        db.execute("UPDATE suites SET criteria = '{}' WHERE id = ?", (empty.id,))
+    with pytest.raises(SuiteError, match="invalid definition"):
+        store.list()
+
+
+def test_published_criterion_removal_from_edit_dialog_requires_password(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    password.write_text("test-secret", encoding="ascii")
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app.run()
+
+    def click(label):
+        widget(app, "button", label).click().run()
+        assert not app.exception
+
+    click("Edit selected criterion")
+    click("Remove criterion")
+    assert widget(app, "text_input", "Deletion password")
+    click("Confirm removal")
+    assert any("Incorrect deletion password" in item.value for item in app.error)
+    assert len(app.dataframe[0].value) == len(STARTER.criteria)
+    click("Keep criterion")
+    click("Remove criterion")
+    assert widget(app, "text_input", "Deletion password").value == ""
+    widget(app, "text_input", "Deletion password").set_value("test-secret")
+    click("Confirm removal")
+    assert len(app.dataframe[0].value) == len(STARTER.criteria) - 1

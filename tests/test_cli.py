@@ -73,18 +73,25 @@ def test_invalid_cli_keeps_upload_available(tmp_path, monkeypatch):
     assert 'pending_source' not in app.session_state
 
 
-def test_sample_seconds_interval_is_applied_with_columns(tmp_path, monkeypatch):
+def test_sample_elapsed_interval_is_applied_with_columns(tmp_path, monkeypatch):
     monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
     monkeypatch.setenv('DASHBOARD_SAMPLE', '1')
     monkeypatch.setattr(sys, 'argv', [str(ROOT / 'Load CSV.py')])
     app = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
     app.button[1].click().run()
-    assert app.slider[0].label == 'Seconds interval'
-    assert app.slider[0].value == (0.0, 749.5)
-    app.slider[0].set_range(10.0, 20.0)
+    assert app.slider[0].label == 'Seconds elapsed interval'
+    assert app.slider[0].value == (0.0, 14.998)
+    assert app.slider[0].proto.step == 0.001
+    app.slider[0].set_range(10.0, 12.0)
     app.button[-1].click().run()
-    assert app.session_state['df_full'].Seconds.min() == 10.0
-    assert app.session_state['df_full'].Seconds.max() == 20.0
+    assert not app.exception and not app.error
+    frame = app.session_state['df_full']
+    assert len(frame) == 201
+    assert frame['Seconds elapsed'].min() == 10.0
+    assert frame['Seconds elapsed'].max() == 12.0
+    # The original Seconds readings remain independent of the report-time interval.
+    assert frame.Seconds.min() == 550.0
+    assert frame.Seconds.max() == 650.0
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -351,7 +358,8 @@ def test_all_columns_replacement_and_clear(tmp_path, monkeypatch):
     app.button[1].click().run()
     assert 'dataset' not in app.session_state
     app.button[-1].click().run()
-    assert list(app.session_state['df_full']) == data.inspect_header(ROOT / 'synthetic_sales_data.csv')
+    sample_columns = data.inspect_header(ROOT / 'synthetic_sales_data_real_header.csv')
+    assert list(app.session_state['df_full']) == [*sample_columns, 'Seconds elapsed']
 
     fresh = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
     assert any('CSV file not found' in item.value for item in fresh.warning)
