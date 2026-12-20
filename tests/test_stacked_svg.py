@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 from framework import grid, stacked_svg
 
 
-PAGE = next((Path(__file__).resolve().parents[1] / "pages").glob("*Enhanced Seconds.py"))
+PAGE = Path(__file__).resolve().parents[1] / "pages" / "2_📚_Stacked_Values.py"
 SVG = "{http://www.w3.org/2000/svg}"
 
 

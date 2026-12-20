@@ -11,7 +11,7 @@ from framework.stacked_presets import PresetError, PresetStore
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE = "2_📈_Stacked_Values_Enhanced Seconds.py"
+PAGE = "2_📚_Stacked_Values.py"
 
 
 @pytest.fixture

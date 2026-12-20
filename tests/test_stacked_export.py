@@ -10,7 +10,7 @@ from framework import data, grid, stacked_export
 from framework.html_export import HtmlReport
 from framework.stacked_presets import Preset
 
-PAGE = next((Path(__file__).resolve().parents[1] / "pages").glob("*Enhanced Seconds.py"))
+PAGE = Path(__file__).resolve().parents[1] / "pages" / "2_📚_Stacked_Values.py"
 
 
 def test_stacked_snapshot_retry_and_session_isolation(monkeypatch):

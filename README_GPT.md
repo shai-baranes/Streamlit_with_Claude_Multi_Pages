@@ -535,6 +535,63 @@ write to `local_data/`. To back up, restore, or reset presets, stop the server
 first. Copy the database file for a backup, replace it with a backup to restore,
 or remove it to start with an empty preset list.
 
+## Shared semantic column search in Stacked Values
+
+Open **Manage associations** beside the column picker to create or edit a
+dictionary row. Enter one or more comma-separated search keys, such as
+`position, location`. Search and select names from the entire current CSV,
+including fields that are not loaded, or enter additional exact column names
+one per line. You can combine both input methods. Review the keys and columns,
+then confirm the save.
+
+For example, a row with the keys `position, location` could contain
+`M_POS_LON`, `M_POS_LAT`, `M_POS_ALT`, `s_pos_lon`, `s_pos_lat`, and
+`s_pos_alt`. A separate row with `height, altitude` can contain just the
+two altitude fields. Keys and columns may appear on multiple rows.
+
+Open **Semantic search**. The search field receives keyboard focus automatically.
+As you type, the dropdown immediately lists saved keys containing your text.
+Choose a suggested key or press Enter to search all matching keys with your
+typed text. The dropdown's **Add** option uses the text for the current search.
+The results also list the matching keys.
+Searches ignore capitalization and combine columns from all matching rows,
+without repeating results. The app checks the full CSV header for an exact
+name first. If absent, a unique case-insensitive match is accepted. When several
+headers qualify, choose the intended spelling. Results show loaded columns,
+columns in the CSV that are not loaded, and missing columns. Pinned and internal
+fields cannot be added as display signals.
+
+Review the availability details, then check the columns you want to add.
+For long lists, scroll within the checklist or use **Filter columns** and
+press Enter. **Select all filtered** checks every eligible result matching the
+filter, including those outside the visible scroll area. With an empty filter,
+**Select all** checks every eligible result. Filtering preserves previous
+checks, and the selection count shows how many checked columns are hidden.
+Choose **Add selected** to append all checked matches to the existing column
+selection, including those hidden by the filter. Closing the dialog discards
+the pending selection. Adding preserves the table's order and current anchor,
+filters, exclusions and view mode. To investigate an unloaded column, return
+to **Load CSV**, select it under **Additional columns**, and apply the projection.
+Applying a projection follows the existing control-reset behavior.
+
+Anyone can add rows, keys and column associations. Removing or renaming an
+existing key, removing a column association, or deleting a row uses the
+same `criteria_password.txt` and confirmation behavior as criteria deletion
+(see [Suite deletion password](#suite-deletion-password)). If the file is
+missing, empty, invalid or unreadable, the dialog warns that protection is off
+and requires explicit confirmation. A row that another user changed must be
+reloaded before saving.
+
+The dictionary starts empty and is stored in
+`local_data/column_associations.sqlite3`. Only the names explicitly saved in
+the dictionary are shared. The database persists across dataset clears and
+server restarts. The server account requires write access to `local_data/`.
+To back up or restore the dictionary, stop the server and copy or replace the
+database file. Preserve it when upgrading the application. The feature works
+offline, requires no model or additional packages, and reads the dictionary
+only while an association dialog is open. Standalone HTML reports retain their
+existing column search.
+
 ## Session administration
 
 See [README.md: Session administration](README.md#session-administration-offline-networks-supported)

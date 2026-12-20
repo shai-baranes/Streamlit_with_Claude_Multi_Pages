@@ -250,7 +250,7 @@ def test_stacked_selection_and_initial_mode():
 
 @pytest.mark.parametrize(
     "page_name",
-    ["2_📈_Stacked_Values_Enhanced.py", "2_📈_Stacked_Values_Enhanced Seconds.py"],
+    ["2_📈_Stacked_Values_Enhanced.py", "2_📚_Stacked_Values.py"],
 )
 def test_stacked_exclusion_survives_full_mode_round_trip(page_name):
     app = AppTest.from_file(str(ROOT / "pages" / page_name))

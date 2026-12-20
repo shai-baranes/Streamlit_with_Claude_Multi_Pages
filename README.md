@@ -619,6 +619,7 @@ st.download_button(
 - [ ] from some reason, after aggrid we're asked to re-install pandas... (need to kill all python|streamlit instances and retry!)
 - [ ] note that it is recommeded to backup the current .env (along with Stacjed_Values_Table #1) before trying version *_2* to which we need to install above!!!
 - [ ] loading the CSV with several gaps (nulls) I get an error from the load_csv file...
+- [ ] I'd like to extend the Semantic search option to the other pages that have a column selection field, using the same shared dictionary.
 
 
 ### Aditional Notes on Python & Streamlit Versions Management (taken from MISC README)

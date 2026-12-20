@@ -361,6 +361,17 @@ def apply_preset_view(view) -> None:
     mark_grid_for_remount_and_restore()
 
 
+def append_associated_columns(columns) -> None:
+    current = st.session_state["selected_columns_ordered"]
+    eligible = set(selectable_columns)
+    ordered = list(dict.fromkeys([*current, *(column for column in columns if column in eligible)]))
+    if ordered != current:
+        # Preserve the anchor, exclusion rule and preset baseline just as manual additions do.
+        commit_column_order(ordered)
+        set_exclusions(st.session_state["stacked_exclusion_cols"])
+        mark_grid_for_remount_and_restore()
+
+
 st.html(Path(__file__).resolve().parents[1] / "framework" / "criteria_editor.css")
 
 
@@ -368,6 +379,13 @@ st.html(Path(__file__).resolve().parents[1] / "framework" / "criteria_editor.css
 def render_stacked_table() -> None:
     st.subheader("Stacked event table")
     render_presets(st, selectable_columns, apply_preset_view)
+
+    if current_html_export() is None:
+        from framework.column_association_editor import render_association_controls
+
+        dataset = st.session_state.get("dataset")
+        headers = dataset.available if dataset is not None else df_full.columns
+        render_association_controls(st, headers, df_full.columns, selectable_columns, append_associated_columns)
 
     st.multiselect(
         "Select columns to display",
