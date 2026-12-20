@@ -538,11 +538,20 @@ or remove it to start with an empty preset list.
 ## Shared semantic column search in Stacked Values
 
 Open **Manage associations** beside the column picker to create or edit a
-dictionary row. Enter one or more comma-separated search keys, such as
-`position, location`. Search and select names from the entire current CSV,
-including fields that are not loaded, or enter additional exact column names
-one per line. You can combine both input methods. Review the keys and columns,
-then confirm the save.
+dictionary row. The **Association keys** field receives keyboard focus on opening.
+Choose **Add new** for a blank form or **Edit existing** to
+find a saved row. Enter one or more comma-separated search keys, such as
+`position, location`. Filter and check names from the entire current CSV,
+including fields that are not loaded and saved names missing from the CSV.
+The column filter updates as you type. Selections remain checked across filters and
+pages of the checklist. Enter additional exact column names one per line.
+Choose **Review changes** to see the combined keys and columns, including
+additions and removals, then **Confirm save**.
+
+Each row and the Add new form retain separate unfinished drafts while
+the dialog is open. **Back to edit** restores the fields as entered. Saving
+or deleting a row leaves the dialog open if other unsaved drafts remain.
+Closing or dismissing the dialog discards them.
 
 For example, a row with the keys `position, location` could contain
 `M_POS_LON`, `M_POS_LAT`, `M_POS_ALT`, `s_pos_lon`, `s_pos_lat`, and

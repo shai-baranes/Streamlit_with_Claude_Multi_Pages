@@ -209,22 +209,26 @@ def test_page_manage_and_protected_confirmation(store, tmp_path):
     app = page(tmp_path, ["M_POS_ALT"], ["M_POS_ALT", "RADAR_ALT"])
     widget(app, "button", "Manage associations").click().run()
     widget(app, "text_input", "Association keys").set_value("height, altitude")
-    widget(app, "multiselect", "Find CSV columns or edit saved columns").set_value(["M_POS_ALT", "RADAR_ALT"])
+    available_checks(app)["M_POS_ALT"].check().run()
+    available_checks(app)["RADAR_ALT"].check().run()
     widget(app, "text_area", "Additional column names (one per line)").set_value("s_pos_alt")
-    widget(app, "button", "Review and save").click().run()
+    widget(app, "button", "Review changes").click().run()
     assert not store.list()
     widget(app, "button", "Back to edit").click().run()
     assert widget(app, "text_input", "Association keys").value == "height, altitude"
-    widget(app, "button", "Review and save").click().run()
+    assert widget(app, "text_area", "Additional column names (one per line)").value == "s_pos_alt"
+    assert available_checks(app)["RADAR_ALT"].value
+    widget(app, "button", "Review changes").click().run()
     widget(app, "button", "Confirm save").click().run()
     row, = store.list()
     assert row.keys == ("height", "altitude")
     assert row.columns == ("M_POS_ALT", "RADAR_ALT", "s_pos_alt")
     criteria_store.PASSWORD_PATH.write_text("secret\n", encoding="ascii")
     widget(app, "button", "Manage associations").click().run()
-    widget(app, "selectbox", "Dictionary row").select(row.id).run()
+    widget(app, "segmented_control", "Choose an action").set_value("Edit existing").run()
+    widget(app, "selectbox", "Saved row").select(row.id).run()
     widget(app, "text_input", "Association keys").set_value("height")
-    widget(app, "button", "Review and save").click().run()
+    widget(app, "button", "Review changes").click().run()
     widget(app, "text_input", "Deletion password").set_value("wrong")
     widget(app, "button", "Confirm save").click().run()
     assert store.list() == [row]
@@ -239,7 +243,8 @@ def test_page_stale_preview_and_unprotected_delete(store, tmp_path):
     row = store.save(["height"], ["M_POS_ALT"])
     app = page(tmp_path, ["M_POS_ALT"], ["M_POS_ALT"])
     widget(app, "button", "Manage associations").click().run()
-    widget(app, "selectbox", "Dictionary row").select(row.id).run()
+    widget(app, "segmented_control", "Choose an action").set_value("Edit existing").run()
+    widget(app, "selectbox", "Saved row").select(row.id).run()
     widget(app, "button", "Delete row").click().run()
     assert any("password protection is off" in warning.value for warning in app.warning)
     latest = store.save(["height", "altitude"], ["M_POS_ALT"], previous=row)
@@ -250,4 +255,74 @@ def test_page_stale_preview_and_unprotected_delete(store, tmp_path):
     widget(app, "button", "Delete row").click().run()
     widget(app, "button", "Confirm delete").click().run()
     assert store.list() == []
+    assert not app.exception
+
+
+def test_manage_independent_drafts_and_save_with_other_drafts(store, tmp_path):
+    first = store.save(["position"], ["A", "previous CSV name"])
+    second = store.save(["position"], ["B"])
+    app = page(tmp_path, ["A"], ["A", "B", "C"])
+    other = page(tmp_path, ["A"], ["A", "B", "C"])
+    widget(app, "button", "Manage associations").click().run()
+    widget(app, "text_input", "Association keys").set_value("height, altitude").run()
+    available_checks(app)["A"].check().run()
+    widget(app, "text_area", "Additional column names (one per line)").set_value(" C \nA").run()
+    widget(app, "segmented_control", "Choose an action").set_value("Edit existing").run()
+    widget(app, "selectbox", "Saved row").select(first.id).run()
+    assert available_checks(app)["previous CSV name"].value
+    widget(app, "text_input", "Association keys").set_value("position, location").run()
+    widget(app, "selectbox", "Saved row").select(second.id).run()
+    widget(app, "text_input", "Association keys").set_value("position, GPS").run()
+    widget(app, "selectbox", "Saved row").select(first.id).run()
+    assert widget(app, "text_input", "Association keys").value == "position, location"
+    widget(app, "button", "Delete row").click().run()
+    widget(app, "button", "Back to edit").click().run()
+    assert widget(app, "text_input", "Association keys").value == "position, location"
+    widget(app, "button", "Review changes").click().run()
+    widget(app, "button", "Confirm save").click().run()
+    assert widget(app, "segmented_control", "Choose an action").value == "Add new"
+    assert widget(app, "text_input", "Association keys").value == "height, altitude"
+    assert widget(app, "text_area", "Additional column names (one per line)").value == " C \nA"
+    assert available_checks(app)["A"].value
+    assert len(store.list()) == 2
+
+    widget(other, "button", "Manage associations").click().run()
+    assert widget(other, "text_input", "Association keys").value == ""
+    widget(app, "button", "Review changes").click().run()
+    widget(app, "button", "Confirm save").click().run()
+    assert widget(app, "selectbox", "Saved row").value == second.id
+    assert widget(app, "text_input", "Association keys").value == "position, GPS"
+    assert store.list()[-1].columns == ("A", " C ")
+    widget(app, "button", "Close").click().run()
+    widget(app, "button", "Manage associations").click().run()
+    assert widget(app, "text_input", "Association keys").value == ""
+    widget(app, "segmented_control", "Choose an action").set_value("Edit existing").run()
+    widget(app, "selectbox", "Saved row").select(second.id).run()
+    assert widget(app, "text_input", "Association keys").value == "position"
+    assert not app.exception
+
+
+def test_manage_wide_checklist_keeps_checks_across_filters_and_pages(store, tmp_path):
+    columns = [f"signal_{i:03}" for i in range(120)]
+    app = page(tmp_path, [columns[0]], columns)
+    widget(app, "button", "Manage associations").click().run()
+    assert len(available_checks(app)) <= 48
+    widget(app, "text_input", "Association keys").set_value("signal").run()
+    available_checks(app)[columns[0]].check().run()
+    widget(app, "button", "Next").click().run()
+    available_checks(app)[columns[50]].check().run()
+    # AppTest cannot type into Components v2. Simulate the component's
+    # value update here and exercise actual typing in the browser.
+    filter_key = next(iter(available_checks(app).values())).key.split(":checked:", 1)[0] + ":filter"
+    app.session_state[filter_key] = {"value": "signal_11"}
+    app.run()
+    widget(app, "button", "Select all filtered").click().run()
+    app.session_state[filter_key] = {"value": ""}
+    app.run()
+    assert available_checks(app)[columns[0]].value
+    widget(app, "button", "Review changes").click().run()
+    widget(app, "button", "Back to edit").click().run()
+    widget(app, "button", "Review changes").click().run()
+    widget(app, "button", "Confirm save").click().run()
+    assert store.list()[0].columns == (columns[0], columns[50], *columns[110:])
     assert not app.exception

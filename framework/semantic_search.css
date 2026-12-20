@@ -1,15 +1,16 @@
 /* The main theme uses white for both inputs and backgrounds. Apply the same
-   field contrast as the criteria editor, scoped to the Semantic search dialog. */
-[role="dialog"]:has(.st-key-semantic-search) {
+   field contrast as the criteria editor, scoped to the two association dialogs. */
+[role="dialog"]:has(:is(.st-key-semantic-search, .st-key-manage-associations)) {
     background: #f1f5f9;
     color: #0f172a;
 }
-.st-key-semantic-search [data-testid="stWidgetLabel"] p {
+:is(.st-key-semantic-search, .st-key-manage-associations) [data-testid="stWidgetLabel"] p {
     color: #1e293b;
     font-weight: 650;
 }
-.st-key-semantic-search :is(
+:is(.st-key-semantic-search, .st-key-manage-associations) :is(
     [data-testid="stTextInputRootElement"],
+    [data-testid="stTextAreaRootElement"],
     .react-aria-ComboBox > [role="group"]
 ) {
     background: #fff;
@@ -17,41 +18,42 @@
     border-radius: .45rem;
     color: #0f172a;
 }
-.st-key-semantic-search :is(
+:is(.st-key-semantic-search, .st-key-manage-associations) :is(
     [data-testid="stTextInputRootElement"],
+    [data-testid="stTextAreaRootElement"],
     .react-aria-ComboBox > [role="group"]
 ):focus-within {
     outline: 2px solid #1d4ed8;
     outline-offset: 2px;
 }
-.st-key-semantic-search :is(input, [role="combobox"]) {
+:is(.st-key-semantic-search, .st-key-manage-associations) :is(input, textarea, [role="combobox"]) {
     color: #0f172a;
     font-size: 16px;
 }
-.st-key-semantic-search input::placeholder {
+:is(.st-key-semantic-search, .st-key-manage-associations) :is(input, textarea)::placeholder {
     color: #475569;
     opacity: 1;
 }
-.st-key-semantic-search [data-testid="stCaptionContainer"] {
+:is(.st-key-semantic-search, .st-key-manage-associations) [data-testid="stCaptionContainer"] {
     opacity: 1;
 }
-.st-key-semantic-search [data-testid="stCaptionContainer"] p {
+:is(.st-key-semantic-search, .st-key-manage-associations) [data-testid="stCaptionContainer"] p {
     color: #475569;
     font-size: .875rem;
 }
-.st-key-semantic-search-info {
+:is(.st-key-semantic-search-info, .st-key-manage-association-notice, .st-key-manage-association-review) {
     border-inline-start: 3px solid #64748b;
     padding: .25rem .8rem;
 }
-.st-key-semantic-search-info [data-testid="stCaptionContainer"] p {
+:is(.st-key-semantic-search-info, .st-key-manage-association-notice, .st-key-manage-association-review) [data-testid="stCaptionContainer"] p {
     font-weight: 650;
 }
-.st-key-semantic-search-info [data-testid="stText"] {
+:is(.st-key-semantic-search-info, .st-key-manage-association-notice, .st-key-manage-association-review) [data-testid="stText"] {
     color: #334155;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-.st-key-semantic-search-checklist {
+:is(.st-key-semantic-search-checklist, .st-key-manage-association-checklist) {
     background: #fff;
     border: 2px solid #64748b;
     border-radius: .45rem;
@@ -60,32 +62,49 @@
     align-content: start;
     gap: .35rem .8rem;
 }
-.st-key-semantic-search-checklist [data-testid="stCheckbox"] p {
+:is(.st-key-semantic-search-checklist, .st-key-manage-association-checklist) [data-testid="stCheckbox"] p {
     overflow-wrap: anywhere;
     font-weight: 400;
     font-size: .9rem;
 }
-.st-key-semantic-search-checklist label {
+:is(.st-key-semantic-search-checklist, .st-key-manage-association-checklist) label {
     color: #0f172a;
 }
-.st-key-semantic-search-checklist label:not(:has(input:checked)) > div:first-of-type {
+:is(.st-key-semantic-search-checklist, .st-key-manage-association-checklist) label:not(:has(input:checked)) > div:first-of-type {
     border-color: #64748b;
 }
-.st-key-semantic-search-checklist label:has(input:checked) > div:first-of-type {
+:is(.st-key-semantic-search-checklist, .st-key-manage-association-checklist) label:has(input:checked) > div:first-of-type {
     background-color: #1d4ed8;
     border-color: #1d4ed8;
 }
-.st-key-semantic-search button[data-testid="stBaseButton-primary"]:enabled {
+:is(.st-key-semantic-search, .st-key-manage-associations) button[data-testid="stBaseButton-primary"]:enabled {
     background-color: #1d4ed8;
     border-color: #1d4ed8;
     color: #fff;
 }
-.st-key-semantic-search button[data-testid="stBaseButton-primary"]:enabled:hover {
+:is(.st-key-semantic-search, .st-key-manage-associations) button[data-testid="stBaseButton-primary"]:enabled p {
+    color: #fff;
+}
+:is(.st-key-semantic-search, .st-key-manage-associations) button[data-testid="stBaseButton-primary"]:enabled:hover {
     background-color: #1e40af;
     border-color: #1e40af;
 }
-.st-key-semantic-search-checklist label:has(:focus-visible),
-[role="dialog"]:has(.st-key-semantic-search) button:focus-visible {
+:is(.st-key-semantic-search-checklist, .st-key-manage-association-checklist) label:has(:focus-visible),
+[role="dialog"]:has(:is(.st-key-semantic-search, .st-key-manage-associations)) button:focus-visible {
     outline: 2px solid #1d4ed8;
     outline-offset: 2px;
+}
+
+.st-key-manage-associations [data-testid="stButtonGroup"] button {
+    background: #fff;
+    color: #0f172a;
+    border-color: #64748b;
+}
+.st-key-manage-associations [data-testid="stButtonGroup"] :is([aria-pressed="true"], [aria-checked="true"]) {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+}
+.st-key-manage-associations [data-testid="stButtonGroup"] :is([aria-pressed="true"], [aria-checked="true"]) p {
+    color: #fff;
 }
