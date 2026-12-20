@@ -93,7 +93,7 @@ def test_client_launch_beats_startup_and_does_not_replay(store, tmp_path, monkey
     args = ['dashboard_server.py', '--csv_file', str(startup)]
     monkeypatch.setattr(sys, 'argv', args + (['--all-columns'] if all_columns else []))
     key = 'ab' * 32
-    link = token(post(b'% version: 1.5\nSeconds,Altitude,Extra\n1,15,x\n3,20,y\n', owner=key))
+    link = token(post(b'% version: 1.5\nSeconds,M_POS_ALT,Extra\n1,15,x\n3,20,y\n', owner=key))
     entry = str(Path(__file__).resolve().parents[1] / 'Load CSV.py')
     app = AppTest.from_file(entry)
     app.query_params[client_upload.TOKEN_PARAM] = link
@@ -101,7 +101,7 @@ def test_client_launch_beats_startup_and_does_not_replay(store, tmp_path, monkey
     assert not app.exception
     assert client_upload.TOKEN_PARAM not in app.query_params
     assert app.session_state['df_full'].Seconds.tolist() == [1, 3]
-    assert list(app.session_state['df_full']) == ['Seconds', 'Altitude'] + (['Extra'] if all_columns else [])
+    assert list(app.session_state['df_full']) == ['Seconds', 'M_POS_ALT'] + (['Extra'] if all_columns else [])
     assert app.slider[0].value == (1., 3.)
     assert app.checkbox[0].value is True
     ownership = dict(store.claimed)
@@ -131,7 +131,7 @@ def test_client_launch_beats_startup_and_does_not_replay(store, tmp_path, monkey
 def test_failed_projection_keeps_claimed_file_for_manual_retry(store, monkeypatch):
     from framework import home
 
-    link = token(post(b'Seconds,Altitude\n1,15\n3,20\n'))
+    link = token(post(b'Seconds,M_POS_ALT\n1,15\n3,20\n'))
     load = home.load_dataset
     calls = []
 

@@ -109,7 +109,7 @@ narrow the time interval on the CSV loader page and export again.
 
 ### Play an animated trajectory offline
 
-**Animated Trajectory 2** plots the loaded `latitude` and `longitude` in
+**Animated Trajectory 2** plots the loaded `M_POS_LAT` and `M_POS_LON` in
 `Seconds elapsed` order. Load a CSV with a leading `% Time` field or a supplied
 `Seconds elapsed` column. Narrowing the interval preserves the original times.
 The map skips invalid readings and leading (0, 0) positions. It shows up to
@@ -137,13 +137,13 @@ to the millisecond in the live player and exported HTML. Load a report with
 column. The legacy `Seconds` field alone cannot drive playback.
 
 Playback begins at the first valid sample where each aircraft has nonzero
-longitude, latitude and altitude. The simulation shows how many initial rows
+Longitude, Latitude and Altitude. The simulation shows how many initial rows
 it skipped and preserves the file's elapsed time. Later zero coordinates
 are valid, including a landing at sea level. At least two samples must remain.
 
 Use **Ocean** to toggle the translucent light-blue plane at 0 m. The first
 and last displayed positions of Flight object 1 define opposite corners.
-If the endpoints share a latitude or longitude, a narrow strip keeps the
+If the endpoints share a Latitude or Longitude, a narrow strip keeps the
 surface visible. Reset restores the ocean and returns to the first retained frame.
 
 On **3D Flight Simulation**, click **Export page as HTML** in the player and

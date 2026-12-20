@@ -264,7 +264,7 @@ def test_named_startup_applies_once(tmp_path, monkeypatch, seconds, expected, pa
     assert source.exists()
 
 
-@pytest.mark.parametrize('contents,loaded', [('Altitude,extra\n2,x\n', True), ('extra\nx\n', False), ('Seconds,Seconds\n0,1\n', False)])
+@pytest.mark.parametrize('contents,loaded', [('M_POS_ALT,extra\n2,x\n', True), ('extra\nx\n', False), ('Seconds,Seconds\n0,1\n', False)])
 def test_named_startup_missing_seconds_and_bad_schema(tmp_path, monkeypatch, contents, loaded):
     monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
     source = tmp_path / 'source.csv'
@@ -329,12 +329,12 @@ def test_all_columns_replacement_and_clear(tmp_path, monkeypatch):
     monkeypatch.setattr(data, 'ROOT', tmp_path / 'private')
     monkeypatch.setenv('DASHBOARD_SAMPLE', '1')
     source = tmp_path / 'startup.csv'
-    source.write_text('Extra,Seconds,Altitude\nx,0,1\ny,bad,2\nz,2,3\n')
+    source.write_text('Extra,Seconds,M_POS_ALT\nx,0,1\ny,bad,2\nz,2,3\n')
     monkeypatch.setattr(sys, 'argv', ['Load CSV.py', '--csv_file', str(source),
                                      '--all-columns', '--parquet', 'true'])
     app = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
     version = app.session_state['dataset'].version
-    assert list(app.session_state['df_full']) == ['Extra', 'Seconds', 'Altitude']
+    assert list(app.session_state['df_full']) == ['Extra', 'Seconds', 'M_POS_ALT']
     assert app.session_state['df_full'].Seconds.astype(float).tolist() == [0, 2]
     assert app.slider[0].value == (0.0, 2.0)
     assert list(app.session_state['dataset'].source.parent.glob('*.parquet'))

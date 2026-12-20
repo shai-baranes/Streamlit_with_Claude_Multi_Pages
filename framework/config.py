@@ -28,13 +28,13 @@ ALWAYS_LOAD_COLUMNS = [
     "Margin_%",
     "Deal_Won",
     # Keep sample trajectory coordinates available without requiring an extra selection.
-    "longitude",
-    "latitude",
-    "Altitude",
+    "M_POS_LON",
+    "M_POS_LAT",
+    "M_POS_ALT",
     # Load the optional second aircraft with the primary trajectory projection.
-    "longitude_2",
-    "latitude_2",
-    "altitude_2",
+    "s_pos_lon",
+    "s_pos_lat",
+    "s_pos_alt",
     # Keep deterministic device states available for timeline demonstrations.
     "Power_1",
     "Power_2",

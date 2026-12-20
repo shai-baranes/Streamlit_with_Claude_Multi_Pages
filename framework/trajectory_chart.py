@@ -96,8 +96,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     status.textContent = player.state.status[0].toUpperCase() + player.state.status.slice(1)
     const elapsedText = `${current["Seconds elapsed"].toFixed(3)} s`
     elapsed.textContent = elapsedText
-    altitude.textContent = `${Math.round(current.Altitude).toLocaleString()} m`
-    position.textContent = `${current.latitude.toFixed(4)}, ${current.longitude.toFixed(4)}`
+    altitude.textContent = `${Math.round(current.M_POS_ALT).toLocaleString()} m`
+    position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LON.toFixed(4)}`
     frame.textContent = `${(player.state.index + 1).toLocaleString()} / ${rows.length.toLocaleString()}`
     progress.max = String(lastIndex)
     progress.value = String(player.state.index)
@@ -139,7 +139,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
       // Two triangles share a diagonal and stay at sea level throughout playback.
       traces.push({
         type: "mesh3d", name: "Ocean", showlegend: true,
-        x: data.ocean.longitude, y: data.ocean.latitude, z: data.ocean.altitude_km,
+        x: data.ocean.M_POS_LON, y: data.ocean.M_POS_LAT, z: data.ocean.altitude_km,
         i: [0, 0], j: [1, 2], k: [2, 3],
         color: "#87CEEB", opacity: 0.55, flatshading: true,
         lighting: {ambient: 1, diffuse: 0, specular: 0},
@@ -149,27 +149,27 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     if (player.state.showRoute1) {
       traces.push({
         type: "scatter3d", mode: "lines", name: "Complete route 1",
-        x: rows.map(row => row.longitude), y: rows.map(row => row.latitude),
-        z: rows.map(row => row.Altitude / 1000),
+        x: rows.map(row => row.M_POS_LON), y: rows.map(row => row.M_POS_LAT),
+        z: rows.map(row => row.M_POS_ALT / 1000),
         line: {color: "rgba(120, 130, 145, 0.55)", width: 4}, hoverinfo: "skip",
       }, {
         type: "scatter3d", mode: "lines", name: "Traveled route 1",
-        x: achieved.map(row => row.longitude), y: achieved.map(row => row.latitude),
-        z: achieved.map(row => row.Altitude / 1000),
-        customdata: achieved.map(row => [row.Altitude]),
+        x: achieved.map(row => row.M_POS_LON), y: achieved.map(row => row.M_POS_LAT),
+        z: achieved.map(row => row.M_POS_ALT / 1000),
+        customdata: achieved.map(row => [row.M_POS_ALT]),
         line: {color: "#2563eb", width: 7},
-        hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[0]:,.0f} m<extra></extra>",
+        hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[0]:,.0f} m<extra></extra>",
       }, {
         type: "scatter3d", mode: "markers", showlegend: false, hoverinfo: "skip",
-        x: [current.longitude], y: [current.latitude], z: [current.Altitude / 1000],
+        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "rgba(220, 38, 38, 0.20)", size: 14},
       }, {
         type: "scatter3d", mode: "markers+text", name: "Flight object 1",
-        x: [current.longitude], y: [current.latitude], z: [current.Altitude / 1000],
+        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "#dc2626", size: 8, symbol: "diamond", line: {color: "#ffffff", width: 2}},
         text: ["✈"], textfont: {color: "#991b1b", size: 16}, textposition: "top center",
-        customdata: [[current["Seconds elapsed"], current.Altitude]],
-        hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
+        customdata: [[current["Seconds elapsed"], current.M_POS_ALT]],
+        hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[1]:,.0f} m<extra></extra>",
       })
     }
     if (hasSecondary && player.state.showRoute2) {
@@ -177,40 +177,40 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
       traces.push(
         {
           type: "scatter3d", mode: "lines", name: "Complete route 2",
-          x: rows.map(row => row.longitude_2), y: rows.map(row => row.latitude_2),
-          z: rows.map(row => row.altitude_2 / 1000),
+          x: rows.map(row => row.s_pos_lon), y: rows.map(row => row.s_pos_lat),
+          z: rows.map(row => row.s_pos_alt / 1000),
           line: {color: "rgba(168, 85, 247, 0.38)", width: 4}, hoverinfo: "skip",
         },
         {
           type: "scatter3d", mode: "lines", name: "Traveled route 2",
-          x: achieved.map(row => row.longitude_2), y: achieved.map(row => row.latitude_2),
-          z: achieved.map(row => row.altitude_2 / 1000),
-          customdata: achieved.map(row => [row.altitude_2]),
+          x: achieved.map(row => row.s_pos_lon), y: achieved.map(row => row.s_pos_lat),
+          z: achieved.map(row => row.s_pos_alt / 1000),
+          customdata: achieved.map(row => [row.s_pos_alt]),
           line: {color: "#7c3aed", width: 7},
-          hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[0]:,.0f} m<extra></extra>",
+          hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[0]:,.0f} m<extra></extra>",
         },
         {
           type: "scatter3d", mode: "markers", showlegend: false, hoverinfo: "skip",
-          x: [current.longitude_2], y: [current.latitude_2], z: [current.altitude_2 / 1000],
+          x: [current.s_pos_lon], y: [current.s_pos_lat], z: [current.s_pos_alt / 1000],
           marker: {color: "rgba(245, 158, 11, 0.20)", size: 14},
         },
         {
           type: "scatter3d", mode: "markers+text", name: "Flight object 2",
-          x: [current.longitude_2], y: [current.latitude_2], z: [current.altitude_2 / 1000],
+          x: [current.s_pos_lon], y: [current.s_pos_lat], z: [current.s_pos_alt / 1000],
           marker: {color: "#f59e0b", size: 8, symbol: "diamond", line: {color: "#ffffff", width: 2}},
           text: ["✈"], textfont: {color: "#b45309", size: 16}, textposition: "top center",
-          customdata: [[current["Seconds elapsed"], current.altitude_2]],
-          hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
+          customdata: [[current["Seconds elapsed"], current.s_pos_alt]],
+          hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[1]:,.0f} m<extra></extra>",
         },
       )
       if (player.state.showRoute1 && current.distance_m > player.state.maxDistance) {
         // A local metre projection keeps the warning sleeve cylindrical despite degree axes.
-        const latitudeRadians = current.latitude * Math.PI / 180
-        const p1 = [0, 0, current.Altitude]
+        const latRadians = current.M_POS_LAT * Math.PI / 180
+        const p1 = [0, 0, current.M_POS_ALT]
         const p2 = [
-          (current.longitude_2 - current.longitude) * 111320 * Math.cos(latitudeRadians),
-          (current.latitude_2 - current.latitude) * 111320,
-          current.altitude_2,
+          (current.s_pos_lon - current.M_POS_LON) * 111320 * Math.cos(latRadians),
+          (current.s_pos_lat - current.M_POS_LAT) * 111320,
+          current.s_pos_alt,
         ]
         const axis = p2.map((value, index) => value - p1[index])
         const axisLength = Math.hypot(...axis) || 1
@@ -233,8 +233,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
             Math.cos(angle) * basisU[index] + Math.sin(angle) * basisV[index]
           ))
           return {
-            longitude: current.longitude + point[0] / (111320 * Math.cos(latitudeRadians)),
-            latitude: current.latitude + point[1] / 111320,
+            M_POS_LON: current.M_POS_LON + point[0] / (111320 * Math.cos(latRadians)),
+            M_POS_LAT: current.M_POS_LAT + point[1] / 111320,
             altitude: point[2] / 1000,
           }
         }))
@@ -249,8 +249,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
         }
         traces.push({
           type: "mesh3d", name: "Distance limit exceeded", showlegend: true,
-          x: vertices.map(point => point.longitude),
-          y: vertices.map(point => point.latitude),
+          x: vertices.map(point => point.M_POS_LON),
+          y: vertices.map(point => point.M_POS_LAT),
           z: vertices.map(point => point.altitude),
           i: faceI, j: faceJ, k: faceK,
           color: "#f472b6", opacity: 0.42, flatshading: true, hoverinfo: "skip",
@@ -456,7 +456,7 @@ _PLAYER_HTML = """
 <div class="trajectory-metrics">
   <div><span>Status</span><strong id="trajectory-status"></strong></div>
   <div><span>Seconds elapsed</span><strong id="trajectory-elapsed"></strong></div>
-  <div><span>Altitude</span><strong id="trajectory-altitude"></strong></div>
+  <div><span>M_POS_ALT</span><strong id="trajectory-altitude"></strong></div>
   <div><span>Position</span><strong id="trajectory-position"></strong></div>
   <div><span>Frame</span><strong id="trajectory-frame"></strong></div>
 </div>

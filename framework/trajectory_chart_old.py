@@ -69,8 +69,8 @@ export default async function(component) {
     const ratio = lastIndex ? player.state.index / lastIndex : 0
     status.textContent = player.state.status[0].toUpperCase() + player.state.status.slice(1)
     elapsed.textContent = `${current.Seconds.toFixed(1)} s`
-    altitude.textContent = `${Math.round(current.Altitude).toLocaleString()} m`
-    position.textContent = `${current.latitude.toFixed(4)}, ${current.longitude.toFixed(4)}`
+    altitude.textContent = `${Math.round(current.M_POS_ALT).toLocaleString()} m`
+    position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LON.toFixed(4)}`
     frame.textContent = `${(player.state.index + 1).toLocaleString()} / ${rows.length.toLocaleString()}`
     progress.max = String(lastIndex)
     progress.value = String(player.state.index)
@@ -92,30 +92,30 @@ export default async function(component) {
     const traces = [
       {
         type: "scatter3d", mode: "lines", name: "Complete route",
-        x: rows.map(row => row.longitude), y: rows.map(row => row.latitude),
-        z: rows.map(row => row.Altitude / 1000),
+        x: rows.map(row => row.M_POS_LON), y: rows.map(row => row.M_POS_LAT),
+        z: rows.map(row => row.M_POS_ALT / 1000),
         line: {color: "rgba(120, 130, 145, 0.55)", width: 4}, hoverinfo: "skip",
       },
       {
         type: "scatter3d", mode: "lines", name: "Traveled route",
-        x: achieved.map(row => row.longitude), y: achieved.map(row => row.latitude),
-        z: achieved.map(row => row.Altitude / 1000),
-        customdata: achieved.map(row => [row.Altitude]),
+        x: achieved.map(row => row.M_POS_LON), y: achieved.map(row => row.M_POS_LAT),
+        z: achieved.map(row => row.M_POS_ALT / 1000),
+        customdata: achieved.map(row => [row.M_POS_ALT]),
         line: {color: "#2563eb", width: 7},
-        hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[0]:,.0f} m<extra></extra>",
+        hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[0]:,.0f} m<extra></extra>",
       },
       {
         type: "scatter3d", mode: "markers", showlegend: false, hoverinfo: "skip",
-        x: [current.longitude], y: [current.latitude], z: [current.Altitude / 1000],
+        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "rgba(220, 38, 38, 0.24)", size: 22},
       },
       {
         type: "scatter3d", mode: "markers+text", name: "Flight object",
-        x: [current.longitude], y: [current.latitude], z: [current.Altitude / 1000],
+        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "#dc2626", size: 12, symbol: "diamond", line: {color: "#ffffff", width: 3}},
         text: ["✈"], textfont: {color: "#991b1b", size: 24}, textposition: "top center",
-        customdata: [[current.Seconds, current.Altitude]],
-        hovertemplate: "Seconds=%{customdata[0]:.1f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>Altitude=%{customdata[1]:,.0f} m<extra></extra>",
+        customdata: [[current.Seconds, current.M_POS_ALT]],
+        hovertemplate: "Seconds=%{customdata[0]:.1f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[1]:,.0f} m<extra></extra>",
       },
     ]
     const layout = {
@@ -251,7 +251,7 @@ _TRAJECTORY_COMPONENT = st.components.v2.component(
 <div class="metrics">
   <div><span>Status</span><strong id="trajectory-status"></strong></div>
   <div><span>Elapsed</span><strong id="trajectory-elapsed"></strong></div>
-  <div><span>Altitude</span><strong id="trajectory-altitude"></strong></div>
+  <div><span>M_POS_ALT</span><strong id="trajectory-altitude"></strong></div>
   <div><span>Position</span><strong id="trajectory-position"></strong></div>
   <div><span>Frame</span><strong id="trajectory-frame"></strong></div>
 </div>
@@ -324,7 +324,7 @@ def render_trajectory_player(
         }
     # JSON normalization converts pandas and NumPy scalar values for the frontend.
     rows = json.loads(
-        route[["Seconds", "longitude", "latitude", "Altitude"]].to_json(
+        route[["Seconds", "M_POS_LON", "M_POS_LAT", "M_POS_ALT"]].to_json(
             orient="records"
         )
     )

@@ -70,12 +70,12 @@ if prepared.invalid_rows:
 if prepared.startup_rows:
     unit = "row" if prepared.startup_rows == 1 else "rows"
     st.caption(
-        f"Skipped {prepared.startup_rows:,} initial {unit} with zero longitude, latitude, or altitude."
+        f"Skipped {prepared.startup_rows:,} initial {unit} with zero M_POS_LON, M_POS_LAT, or altitude."
     )
 if len(trajectory) < 2:
     message = "At least two valid trajectory records are required for simulation."
     if prepared.startup_rows:
-        message += " Playback starts when every aircraft has nonzero longitude, latitude, and altitude."
+        message += " Playback starts when every aircraft has nonzero M_POS_LON, M_POS_LAT, and altitude."
     st.info(message)
     st.stop(batch_skip=message)
 if prepared.reduced:

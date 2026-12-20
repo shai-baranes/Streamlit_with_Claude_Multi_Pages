@@ -59,7 +59,7 @@ def test_pivot_page_exports_session_filters_and_recovers_after_limit(monkeypatch
         return reports[-1]
 
     monkeypatch.setattr(HtmlReport, "document", collect)
-    frame = load_projection(ROOT / "synthetic_sales_data.csv", ALWAYS_LOAD_COLUMNS)
+    frame = load_projection(ROOT / "synthetic_sales_data_real_header.csv", ALWAYS_LOAD_COLUMNS)
     field = 'Δ "</script>'
     first_frame = frame.head(12).assign(Region=field)
     second_frame = frame.tail(12).assign(Region="Other session")

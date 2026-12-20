@@ -18,7 +18,7 @@ if missing:
     st.title("Animated trajectory")
     st.warning("Missing route fields: " + ", ".join(missing) + ".")
     st.info(
-        "On Load CSV, include latitude and longitude. A numeric % Time first column "
+        "On Load CSV, include M_POS_LAT and M_POS_LON. A numeric % Time first column "
         "generates Seconds elapsed, or you can load a CSV containing Seconds elapsed."
     )
     st.stop()
@@ -43,8 +43,8 @@ if prepared.reduced:
     usable = prepared.source_rows - prepared.invalid_rows - prepared.startup_rows
     st.caption(f"Showing {len(geo_df):,} of {usable:,} valid positions, including both endpoints.")
 
-lat = geo_df["latitude"].to_numpy()
-lon = geo_df["longitude"].to_numpy()
+lat = geo_df["M_POS_LAT"].to_numpy()
+lon = geo_df["M_POS_LON"].to_numpy()
 times = [f"{seconds:.3f} s" for seconds in geo_df[ELAPSED_COLUMN]]
 st.caption(
     f"Route · {len(geo_df)} steps · Seconds elapsed {times[0]} – {times[-1]} · "
@@ -66,9 +66,9 @@ with c3:
 show_points = st.toggle("Show all route points", value=False)
 
 # Match the offline map's relative zoom. MapLibre uses 512-pixel tiles and
-# Mercator latitude, with about 480 pixels available above the time slider.
-def mercator_y(latitude):
-    return math.asinh(math.tan(math.radians(max(-85.0511, min(85.0511, latitude)))))
+# Mercator M_POS_LAT, with about 480 pixels available above the time slider.
+def mercator_y(M_POS_LAT):
+    return math.asinh(math.tan(math.radians(max(-85.0511, min(85.0511, M_POS_LAT)))))
 
 
 south, north = mercator_y(lat.min()), mercator_y(lat.max())

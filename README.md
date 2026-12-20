@@ -611,9 +611,9 @@ st.download_button(
 - [x] Check if 'Select-All' is applicable on my restricted environment
 - [x] If above, remove the 'All' filters *(above not met in older versions)*
 - [x] Check if 'inject_css()' is applicable and needed?
-- [x] Apply the simulated map for longitude / latitude
+- [x] Apply the simulated map for Longitude / Latitude
 - [x] Utilize the Normalized chart where applicable (e.g. for the bar chart)
-- [x] Apply the new color (to be taken from 'config.toml') simulated map for longitude / latitude
+- [x] Apply the new color (to be taken from 'config.toml') simulated map for Longitude / Latitude
 - [ ] Apply the time delta between 2 rows for the 'Stacked Values Table' page.
 - [ ] 'pip install streamlit-aggrid' - for AgGrid version (so the selected row stays visibly highlighted inside the grid itself when switching OFF stacked-mode)
 - [ ] from some reason, after aggrid we're asked to re-install pandas... (need to kill all python|streamlit instances and retry!)
@@ -650,7 +650,7 @@ st.download_button(
 -  [Mac]	      source .venv/bin/activate
 
 ### Prompt for perplexity:
- I'd like to add a dataframe table, based on 'synthetic_sales_data.csv' file, with st.multiselect() streamlit object.
+ I'd like to add a dataframe table, based on 'synthetic_sales_data_real_header.csv' file, with st.multiselect() streamlit object.
 these are the requirements for this object behavior:
 
 imagine that we have a csv file with headers: 'time', 'applied_commands', 'state', 'mode', 'speed', 'temperatue', ...

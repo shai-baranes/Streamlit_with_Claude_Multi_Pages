@@ -16,14 +16,14 @@ from st_aggrid import GridOptionsBuilder, DataReturnMode, JsCode
 from framework.grid import AgGrid, grid_page_key
 
 
-st.set_page_config(page_title="Stacked Values", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Stacked Values", page_icon="📚", layout="wide")
 inject_css()
 
 st = st.exportable_page(
     title="Stacked Values",
     help="Includes every loaded column and every row matching the current sidebar filters.",
 )
-st.title("📈 Stacked Values")
+st.title("📚 Stacked Values")
 render_csv_metadata()
 
 DELTA_COLUMN = "Dt [ms]"

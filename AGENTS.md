@@ -67,7 +67,7 @@ available but unused. Revise the design if the comparison shows a repeatable
 regression.
 
 `ALWAYS_LOAD_COLUMNS` in `framework/config.py` contains the fixed sample schema,
-including `Seconds`, `longitude`, `latitude`, and `Altitude`. Available fixed
+including `Seconds`, `M_POS_LON`, `M_POS_LAT`, and `M_POS_ALT`. Available fixed
 fields load automatically; users may add other fields through the projection UI.
 
 CSV input is UTF-8 with an optional BOM, comma-delimited, and has one nonempty,
@@ -97,8 +97,8 @@ benchmarks satisfy the time and peak-memory policy documented in `README_GPT.md`
 
 ## 3D trajectory behavior
 
-The flight page requires numeric `Seconds`, `longitude`, `latitude`, and
-`Altitude`. It drops invalid coordinate rows with a visible notice, sorts stably
+The flight page requires numeric `Seconds`, `M_POS_LON`, `M_POS_LAT`, and
+`M_POS_ALT`. It drops invalid coordinate rows with a visible notice, sorts stably
 by seconds, and reduces playback deterministically to at most 300 frames while
 retaining endpoints.
 

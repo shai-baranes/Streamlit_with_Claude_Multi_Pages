@@ -64,7 +64,7 @@ def test_animated_map_requires_loaded_elapsed_time_and_coordinates():
 
     app = AppTest.from_file(str(ROOT / 'pages' / '2_📈_Animated_Trajectory_2.py')).run()
     assert app.warning and not app.get('plotly_chart')
-    frame = pd.DataFrame({'Seconds': [0, 1], 'latitude': [32, 33], 'longitude': [34, 35]})
+    frame = pd.DataFrame({'Seconds': [0, 1], 'M_POS_LAT': [32, 33], 'M_POS_LON': [34, 35]})
     app.session_state['df_full'] = frame
     app.run()
     assert 'Seconds elapsed' in app.warning[0].value and not app.get('plotly_chart')
@@ -260,13 +260,13 @@ def test_stacked_exclusion_survives_full_mode_round_trip(page_name):
     )
     app.run(timeout=30)
     next(w for w in app.multiselect if w.label == "Select columns to display").set_value(
-        ["Power_1", "Power_2", "Power_3", "Power_4", "Altitude"]
+        ["Power_1", "Power_2", "Power_3", "Power_4", "M_POS_ALT"]
     ).run(timeout=30)
     next(w for w in app.selectbox if w.label == "View mode").set_value(
         "Stacked by All"
     ).run(timeout=30)
     next(w for w in app.multiselect if w.label == "Exclusion rule").set_value(
-        ["Altitude"]
+        ["M_POS_ALT"]
     ).run(timeout=30)
     expected_caption = next(
         c.value for c in app.caption if "Excluded from change detection" in c.value
@@ -283,7 +283,7 @@ def test_stacked_exclusion_survives_full_mode_round_trip(page_name):
     restored_caption = next(
         c.value for c in app.caption if "Excluded from change detection" in c.value
     )
-    assert exclusion.value == ["Altitude"]
+    assert exclusion.value == ["M_POS_ALT"]
     assert restored_caption == expected_caption
     assert not app.exception
 
@@ -346,10 +346,10 @@ def test_3d_flight_page_controls_and_missing_field_guidance():
     assert simulation['camera']['eye']['x'] == 1.55
 
     missing = AppTest.from_file(str(page))
-    missing.session_state['df_full'] = sample.drop(columns=['Altitude'])
+    missing.session_state['df_full'] = sample.drop(columns=['M_POS_ALT'])
     missing.run()
     assert not missing.exception
-    assert any('Altitude' in message.value for message in missing.warning)
+    assert any('M_POS_ALT' in message.value for message in missing.warning)
 
     legacy = AppTest.from_file(str(page))
     legacy.session_state['df_full'] = sample.drop(columns=['Seconds elapsed', '% Time'])
@@ -367,8 +367,8 @@ def test_3d_flight_page_explains_insufficient_rows_after_startup():
     sys.modules.pop('framework.trajectory_chart', None)
     app = AppTest.from_file(str(page))
     app.session_state['df_full'] = pd.DataFrame({
-        'Seconds elapsed': [0, 0, 0.01], 'longitude': [0, 34, 34],
-        'latitude': [32, 32, 32], 'Altitude': [100, 0, 100],
+        'Seconds elapsed': [0, 0, 0.01], 'M_POS_LON': [0, 34, 34],
+        'M_POS_LAT': [32, 32, 32], 'M_POS_ALT': [100, 0, 100],
     })
     app.run()
     assert not app.exception
@@ -388,6 +388,6 @@ def test_3d_flight_page_resets_for_replaced_dataset():
     app.session_state['df_full'] = sample
     app.run(timeout=30)
     app.session_state['trajectory_3d_component']['simulation']['index'] = 20
-    app.session_state['df_full'] = sample.assign(Altitude=sample['Altitude'] + 10)
+    app.session_state['df_full'] = sample.assign(M_POS_ALT=sample['M_POS_ALT'] + 10)
     app.run(timeout=30)
     assert app.session_state['trajectory_3d_component']['simulation']['index'] == 0

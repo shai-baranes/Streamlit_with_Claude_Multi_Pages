@@ -9,9 +9,9 @@ import pandas as pd
 from framework.config import ELAPSED_COLUMN
 
 
-MAP_COLUMNS = (ELAPSED_COLUMN, "longitude", "latitude")
-TRAJECTORY_COLUMNS = (*MAP_COLUMNS, "Altitude")
-SECONDARY_TRAJECTORY_COLUMNS = ("longitude_2", "latitude_2", "altitude_2")
+MAP_COLUMNS = (ELAPSED_COLUMN, "M_POS_LON", "M_POS_LAT")
+TRAJECTORY_COLUMNS = (*MAP_COLUMNS, "M_POS_ALT")
+SECONDARY_TRAJECTORY_COLUMNS = ("s_pos_lon", "s_pos_lat", "s_pos_alt")
 
 
 @dataclass(frozen=True)
@@ -55,11 +55,11 @@ def prepare_trajectory(
 
     valid = prepared.notna().all(axis=1)
     valid &= np.isfinite(prepared[ELAPSED_COLUMN])
-    valid &= prepared["longitude"].between(-180, 180)
-    valid &= prepared["latitude"].between(-90, 90)
+    valid &= prepared["M_POS_LON"].between(-180, 180)
+    valid &= prepared["M_POS_LAT"].between(-90, 90)
     if secondary:
-        valid &= prepared["longitude_2"].between(-180, 180)
-        valid &= prepared["latitude_2"].between(-90, 90)
+        valid &= prepared["s_pos_lon"].between(-180, 180)
+        valid &= prepared["s_pos_lat"].between(-90, 90)
     prepared = prepared.loc[valid]
     # Mergesort preserves source order for records with the same elapsed time.
     prepared = prepared.sort_values(ELAPSED_COLUMN, kind="mergesort")
@@ -72,7 +72,7 @@ def prepare_trajectory(
     uninitialized = all if map_only else any
     if len(prepared) and uninitialized(prepared[column].iat[0] == 0 for column in coordinates):
         if map_only:
-            ready = (prepared["longitude"].to_numpy() != 0) | (prepared["latitude"].to_numpy() != 0)
+            ready = (prepared["M_POS_LON"].to_numpy() != 0) | (prepared["M_POS_LAT"].to_numpy() != 0)
         else:
             ready = np.ones(len(prepared), dtype=bool)
             for column in coordinates:
@@ -111,14 +111,14 @@ def trajectory_separation_meters(frame: pd.DataFrame) -> pd.Series:
     missing = [column for column in SECONDARY_TRAJECTORY_COLUMNS if column not in frame]
     if missing:
         raise ValueError("Missing secondary trajectory fields: " + ", ".join(missing))
-    latitude_midpoint = np.radians((frame["latitude"] + frame["latitude_2"]) / 2)
-    north_m = (frame["latitude_2"] - frame["latitude"]) * 111_320
+    lat_midpoint = np.radians((frame["M_POS_LAT"] + frame["s_pos_lat"]) / 2)
+    north_m = (frame["s_pos_lat"] - frame["M_POS_LAT"]) * 111_320
     east_m = (
-        (frame["longitude_2"] - frame["longitude"])
+        (frame["s_pos_lon"] - frame["M_POS_LON"])
         * 111_320
-        * np.cos(latitude_midpoint)
+        * np.cos(lat_midpoint)
     )
-    vertical_m = frame["altitude_2"] - frame["Altitude"]
+    vertical_m = frame["s_pos_alt"] - frame["M_POS_ALT"]
     return pd.Series(
         np.sqrt(east_m**2 + north_m**2 + vertical_m**2), index=frame.index
     )

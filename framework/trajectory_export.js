@@ -18,8 +18,8 @@ function renderTrajectory({parentElement: root, data}) {
 
   function project(lon, lat) {
     const radians = Math.PI / 180;
-    const latitude = Math.max(-85.0511, Math.min(85.0511, lat)) * radians;
-    return [lon, -Math.asinh(Math.tan(latitude)) / radians];
+    const M_POS_LAT = Math.max(-85.0511, Math.min(85.0511, lat)) * radians;
+    return [lon, -Math.asinh(Math.tan(M_POS_LAT)) / radians];
   }
 
   const route = data.route.map(([, lat, lon]) => project(lon, lat));
