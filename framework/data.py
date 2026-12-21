@@ -1,5 +1,5 @@
 """Private source storage and bounded, projected pandas ingestion."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import csv
 import hashlib
 import json
@@ -11,6 +11,7 @@ import uuid
 import numpy as np
 import pandas as pd
 import psutil
+import pyarrow.compute as pc
 from framework.config import ELAPSED_COLUMN, ROOT, MAX_UPLOAD_MB, MAX_FRAME_MB, TTL_SECONDS, MAX_PROCESS_MB
 from utils import CSVPreamble, REPORT_TIME_COLUMN, parse_csv_preamble
 
@@ -52,6 +53,21 @@ class Dataset:
     version: str
     seconds_range: tuple[float, float] | None = None
     header: CSVHeader | None = None
+    # A new projection owns a new cache. Nothing here is shared between sessions.
+    prepared: dict = field(default_factory=dict, repr=False, compare=False)
+
+
+def prepared_result(dataset, frame, key, build, *, retain=lambda result: True):
+    """Reuse a bounded derived result only for the active projection."""
+    if not isinstance(dataset, Dataset) or dataset.frame is not frame:
+        return build()
+    if key in dataset.prepared:
+        return dataset.prepared[key]
+    result = build()
+    if (retain(result)
+            and psutil.Process().memory_info().rss < MAX_PROCESS_MB * 1024**2):
+        dataset.prepared[key] = result
+    return result
 
 
 @dataclass(frozen=True)
@@ -147,6 +163,32 @@ def _read_csv_chunks(path, header, **options):
             yield from chunks
 
 
+def trim_text_values(series):
+    """Strip text cells, preserving nonstrings and the reader's existing nulls."""
+    if isinstance(series.dtype, pd.StringDtype):
+        if series.dtype.storage == "pyarrow":
+            # CSV text normally uses Arrow. Stay in its buffers to avoid constructing
+            # multiple pandas masks and Series for every column in every chunk.
+            original = series.array.__arrow_array__()
+            trimmed = pc.utf8_trim_whitespace(original)
+            blanks = pc.equal(trimmed, "")
+            if pc.any(blanks).as_py():
+                cleaned = pc.if_else(blanks, None, trimmed)
+            elif original.equals(trimmed):
+                return series
+            else:
+                cleaned = trimmed
+            return pd.Series(cleaned, index=series.index, name=series.name,
+                             dtype=series.dtype)
+        trimmed = series.str.strip()
+        return trimmed.mask(trimmed.eq('').fillna(False))
+    if pd.api.types.is_object_dtype(series.dtype):
+        # Mixed object columns can contain numbers as well as strings.
+        return series.map(lambda value: (value.strip() or np.nan)
+                          if isinstance(value, str) else value)
+    return series
+
+
 def numeric_elapsed_seconds(series):
     # Parse clean report strings in Arrow, falling back to per-value coercion for bad rows.
     try:
@@ -155,6 +197,25 @@ def numeric_elapsed_seconds(series):
         values = pd.to_numeric(series, errors='coerce').astype('float64')
     finite = np.isfinite(values.to_numpy())
     return values if finite.all() else values.where(finite)
+
+
+def report_time_views(dataset, frame, filtered, column):
+    """Reuse the original-precision clock and its stable chronological order."""
+    def build():
+        times = numeric_elapsed_seconds(frame[column])
+        return times, times.dropna().sort_values(kind="stable")
+
+    # The two series (including the sorted row index) may be large. Keep at most
+    # 16 MiB of timestamp data per projection; very large views remain on demand.
+    if (not isinstance(dataset, Dataset) or dataset.frame is not frame
+            or len(frame) * 32 > 16 * 1024**2):
+        times = numeric_elapsed_seconds(filtered[column])
+        return times, times.dropna().sort_values(kind="stable")
+    times, ordered = prepared_result(dataset, frame, ("report_time", column), build)
+    if filtered.index.equals(frame.index):
+        return times, ordered
+    # Subset by source-row identity so filtered views keep ties in source order.
+    return times.loc[filtered.index], ordered.loc[ordered.index.isin(filtered.index)]
 
 
 def rounded_milliseconds(later, earlier):
@@ -252,7 +313,8 @@ def load_projection(path, selected, parquet=False, seconds_range=None, header=No
         raise ValueError('No time field available for interval selection.')
     derive_elapsed = time_column in selected and ELAPSED_COLUMN not in available
     # Never reuse a projection filtered against a different clock.
-    projection = [selected, interval_column, seconds_range, derive_elapsed]
+    # Version the private cache when ingestion semantics change.
+    projection = [2, selected, interval_column, seconds_range, derive_elapsed]
     key = hashlib.sha256(json.dumps(projection).encode()).hexdigest()[:24]
     cache = Path(path).with_suffix(f'.{key}.parquet')
     with INGEST_LOCK:
@@ -298,6 +360,13 @@ def load_projection(path, selected, parquet=False, seconds_range=None, header=No
                 origin = np.fmin(origin, chunk[ELAPSED_COLUMN].min())
             if temporary_filter:
                 del chunk[filter_source]
+            # Clean only retained text columns, once per projected chunk.
+            for column, dtype in chunk.dtypes.items():
+                if isinstance(dtype, pd.StringDtype) or pd.api.types.is_object_dtype(dtype):
+                    original = chunk[column]
+                    cleaned = trim_text_values(original)
+                    if cleaned is not original:
+                        chunk[column] = cleaned
             memory += int(chunk.memory_usage(deep=True).sum())
             if psutil.Process().memory_info().rss + 2 * memory > MAX_PROCESS_MB * 1024**2:
                 raise ValueError('Server memory budget reached. Select fewer columns or retry later.')

@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 
 from framework.config import ELAPSED_COLUMN, MAX_POINTS
 from framework.state import current_html_export, ui
-from framework.trajectory import missing_trajectory_columns, prepare_trajectory
+from framework.trajectory import missing_trajectory_columns, dataset_trajectory
 from utils import render_csv_metadata, require_data
 
 st = ui(__file__)
@@ -18,13 +18,14 @@ if missing:
     st.title("Animated trajectory")
     st.warning("Missing route fields: " + ", ".join(missing) + ".")
     st.info(
-        "On Load CSV, include M_POS_LAT and M_POS_LON. A numeric % Time first column "
+        "On Load CSV, include M_POS_LAT and M_POS_LONG. A numeric % Time first column "
         "generates Seconds elapsed, or you can load a CSV containing Seconds elapsed."
     )
     st.stop()
 
 # Each Plotly frame carries the traveled line. Bound its cumulative payload.
-prepared = prepare_trajectory(df_full, max_frames=min(120, MAX_POINTS), map_only=True)
+prepared = dataset_trajectory(st.session_state.get("dataset"), df_full,
+                              max_frames=min(120, MAX_POINTS), map_only=True)
 geo_df = prepared.frame
 if not geo_df.empty:
     st = st.exportable_page(title="Animated trajectory")
@@ -44,7 +45,7 @@ if prepared.reduced:
     st.caption(f"Showing {len(geo_df):,} of {usable:,} valid positions, including both endpoints.")
 
 lat = geo_df["M_POS_LAT"].to_numpy()
-lon = geo_df["M_POS_LON"].to_numpy()
+lon = geo_df["M_POS_LONG"].to_numpy()
 times = [f"{seconds:.3f} s" for seconds in geo_df[ELAPSED_COLUMN]]
 st.caption(
     f"Route · {len(geo_df)} steps · Seconds elapsed {times[0]} – {times[-1]} · "

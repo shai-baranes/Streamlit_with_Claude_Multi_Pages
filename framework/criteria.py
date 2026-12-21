@@ -18,7 +18,7 @@ from framework.admin_runtime import check_cancelled
 from framework.config import MAX_FRAME_MB, MAX_PREVIEW, MAX_PROCESS_MB
 from framework.criteria_expression import (ExpressionError, Interpreter, PreparationPreview, format_debug_output,
                                            preview_preparation)
-from framework.data import Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source
+from framework.data import Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source, trim_text_values
 
 PASS = "Pass"
 FAIL = "Fail"
@@ -1113,7 +1113,7 @@ def _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_b
     del chunks
     for column in data:
         check_budget()
-        text = data[column].mask(data[column].str.fullmatch(r"\s*"))
+        text = trim_text_values(data[column])
         number = pd.to_numeric(text, errors="coerce")
         # Infer from the entire column so chunk boundaries cannot change the dtype.
         missing = text.isna()

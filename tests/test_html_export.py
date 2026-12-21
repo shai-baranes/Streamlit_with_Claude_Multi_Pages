@@ -195,9 +195,9 @@ def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):
     monkeypatch.setattr(terrain, "ENABLE_OCEAN", False)
     reports = collect_documents(monkeypatch)
     frame = flight_sample()
-    frame = frame.drop(columns=["s_pos_lat", "s_pos_alt"]).copy()
+    frame = frame.drop(columns=["smc_pos_lat", "smc_pos_alt"]).copy()
     frame.loc[frame.index[0], "M_POS_LAT"] = 100  # An out-of-range sample.
-    page = ROOT / "pages" / "2_✈️_3D_Flight_Simulation.py"
+    page = ROOT / "pages" / "2_✈️_3D_Flight_Trajectory.py"
     key = trajectory_chart.TRAJECTORY_COMPONENT_KEY
     app = AppTest.from_file(str(page))
     app.session_state["df_full"] = frame
@@ -229,8 +229,8 @@ def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(mon
     monkeypatch.delitem(sys.modules, "framework.trajectory_chart", raising=False)
     reports = collect_documents(monkeypatch)
     frame = flight_sample()
-    frame.loc[0, "s_pos_alt"] = 0
-    app = AppTest.from_file(str(ROOT / "pages" / "2_✈️_3D_Flight_Simulation.py"))
+    frame.loc[0, "smc_pos_alt"] = 0
+    app = AppTest.from_file(str(ROOT / "pages" / "2_✈️_3D_Flight_Trajectory.py"))
     app.session_state["df_full"] = frame
     app.session_state["dataset"] = SimpleNamespace(version="trimmed")
     app.run()
@@ -250,7 +250,7 @@ def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(mon
     assert data["rows"][-1]["Seconds elapsed"] == frame["Seconds elapsed"].max()
     assert all("Seconds" not in row for row in data["rows"])
     assert data["ocean"]["altitude_km"] == [0, 0, 0, 0]
-    for axis in ("M_POS_LON", "M_POS_LAT"):
+    for axis in ("M_POS_LONG", "M_POS_LAT"):
         assert set(data["ocean"][axis]) == {frame[axis].iloc[1], frame[axis].iloc[-1]}
 
 
@@ -258,10 +258,10 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
     from framework import trajectory_export
 
     reports = collect_documents(monkeypatch)
-    page = ROOT / "pages" / "2_📈_Animated_Trajectory_2.py"
+    page = ROOT / "pages" / "2_✈️_2D_Flight_Trajectory.py"
     source = tmp_path / "route.csv"
     source.write_text(
-        "% Time,Seconds,M_POS_LAT,M_POS_LON\n"
+        "% Time,Seconds,M_POS_LAT,M_POS_LONG\n"
         "36181.801711,10,32,35\n36181.831711,0,33,36\n"
         "36181.811711,99,31,34\n36181.811911,1,32,35\n"
     )
@@ -274,7 +274,7 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         first = AppTest.from_file(str(page))
         second = AppTest.from_file(str(page))
         for app, start in ((first, 0.010), (second, 0.0)):
-            dataset = load_dataset(source, source.name, ["Seconds", "M_POS_LAT", "M_POS_LON"],
+            dataset = load_dataset(source, source.name, ["Seconds", "M_POS_LAT", "M_POS_LONG"],
                                    seconds_range=(start, 0.030))
             app.session_state["df_full"] = dataset.frame
             app.run()

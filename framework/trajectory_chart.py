@@ -97,7 +97,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     const elapsedText = `${current["Seconds elapsed"].toFixed(3)} s`
     elapsed.textContent = elapsedText
     altitude.textContent = `${Math.round(current.M_POS_ALT).toLocaleString()} m`
-    position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LON.toFixed(4)}`
+    position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LONG.toFixed(4)}`
     frame.textContent = `${(player.state.index + 1).toLocaleString()} / ${rows.length.toLocaleString()}`
     progress.max = String(lastIndex)
     progress.value = String(player.state.index)
@@ -139,7 +139,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
       // Two triangles share a diagonal and stay at sea level throughout playback.
       traces.push({
         type: "mesh3d", name: "Ocean", showlegend: true,
-        x: data.ocean.M_POS_LON, y: data.ocean.M_POS_LAT, z: data.ocean.altitude_km,
+        x: data.ocean.M_POS_LONG, y: data.ocean.M_POS_LAT, z: data.ocean.altitude_km,
         i: [0, 0], j: [1, 2], k: [2, 3],
         color: "#87CEEB", opacity: 0.55, flatshading: true,
         lighting: {ambient: 1, diffuse: 0, specular: 0},
@@ -149,23 +149,23 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     if (player.state.showRoute1) {
       traces.push({
         type: "scatter3d", mode: "lines", name: "Complete route 1",
-        x: rows.map(row => row.M_POS_LON), y: rows.map(row => row.M_POS_LAT),
+        x: rows.map(row => row.M_POS_LONG), y: rows.map(row => row.M_POS_LAT),
         z: rows.map(row => row.M_POS_ALT / 1000),
         line: {color: "rgba(120, 130, 145, 0.55)", width: 4}, hoverinfo: "skip",
       }, {
         type: "scatter3d", mode: "lines", name: "Traveled route 1",
-        x: achieved.map(row => row.M_POS_LON), y: achieved.map(row => row.M_POS_LAT),
+        x: achieved.map(row => row.M_POS_LONG), y: achieved.map(row => row.M_POS_LAT),
         z: achieved.map(row => row.M_POS_ALT / 1000),
         customdata: achieved.map(row => [row.M_POS_ALT]),
         line: {color: "#2563eb", width: 7},
         hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[0]:,.0f} m<extra></extra>",
       }, {
         type: "scatter3d", mode: "markers", showlegend: false, hoverinfo: "skip",
-        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
+        x: [current.M_POS_LONG], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "rgba(220, 38, 38, 0.20)", size: 14},
       }, {
         type: "scatter3d", mode: "markers+text", name: "Flight object 1",
-        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
+        x: [current.M_POS_LONG], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "#dc2626", size: 8, symbol: "diamond", line: {color: "#ffffff", width: 2}},
         text: ["✈"], textfont: {color: "#991b1b", size: 16}, textposition: "top center",
         customdata: [[current["Seconds elapsed"], current.M_POS_ALT]],
@@ -177,29 +177,29 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
       traces.push(
         {
           type: "scatter3d", mode: "lines", name: "Complete route 2",
-          x: rows.map(row => row.s_pos_lon), y: rows.map(row => row.s_pos_lat),
-          z: rows.map(row => row.s_pos_alt / 1000),
+          x: rows.map(row => row.smc_pos_lon), y: rows.map(row => row.smc_pos_lat),
+          z: rows.map(row => row.smc_pos_alt / 1000),
           line: {color: "rgba(168, 85, 247, 0.38)", width: 4}, hoverinfo: "skip",
         },
         {
           type: "scatter3d", mode: "lines", name: "Traveled route 2",
-          x: achieved.map(row => row.s_pos_lon), y: achieved.map(row => row.s_pos_lat),
-          z: achieved.map(row => row.s_pos_alt / 1000),
-          customdata: achieved.map(row => [row.s_pos_alt]),
+          x: achieved.map(row => row.smc_pos_lon), y: achieved.map(row => row.smc_pos_lat),
+          z: achieved.map(row => row.smc_pos_alt / 1000),
+          customdata: achieved.map(row => [row.smc_pos_alt]),
           line: {color: "#7c3aed", width: 7},
           hovertemplate: "Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[0]:,.0f} m<extra></extra>",
         },
         {
           type: "scatter3d", mode: "markers", showlegend: false, hoverinfo: "skip",
-          x: [current.s_pos_lon], y: [current.s_pos_lat], z: [current.s_pos_alt / 1000],
+          x: [current.smc_pos_lon], y: [current.smc_pos_lat], z: [current.smc_pos_alt / 1000],
           marker: {color: "rgba(245, 158, 11, 0.20)", size: 14},
         },
         {
           type: "scatter3d", mode: "markers+text", name: "Flight object 2",
-          x: [current.s_pos_lon], y: [current.s_pos_lat], z: [current.s_pos_alt / 1000],
+          x: [current.smc_pos_lon], y: [current.smc_pos_lat], z: [current.smc_pos_alt / 1000],
           marker: {color: "#f59e0b", size: 8, symbol: "diamond", line: {color: "#ffffff", width: 2}},
           text: ["✈"], textfont: {color: "#b45309", size: 16}, textposition: "top center",
-          customdata: [[current["Seconds elapsed"], current.s_pos_alt]],
+          customdata: [[current["Seconds elapsed"], current.smc_pos_alt]],
           hovertemplate: "Seconds elapsed=%{customdata[0]:.3f}<br>Longitude=%{x:.5f}<br>Latitude=%{y:.5f}<br>M_POS_ALT=%{customdata[1]:,.0f} m<extra></extra>",
         },
       )
@@ -208,9 +208,9 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
         const latRadians = current.M_POS_LAT * Math.PI / 180
         const p1 = [0, 0, current.M_POS_ALT]
         const p2 = [
-          (current.s_pos_lon - current.M_POS_LON) * 111320 * Math.cos(latRadians),
-          (current.s_pos_lat - current.M_POS_LAT) * 111320,
-          current.s_pos_alt,
+          (current.smc_pos_lon - current.M_POS_LONG) * 111320 * Math.cos(latRadians),
+          (current.smc_pos_lat - current.M_POS_LAT) * 111320,
+          current.smc_pos_alt,
         ]
         const axis = p2.map((value, index) => value - p1[index])
         const axisLength = Math.hypot(...axis) || 1
@@ -233,7 +233,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
             Math.cos(angle) * basisU[index] + Math.sin(angle) * basisV[index]
           ))
           return {
-            M_POS_LON: current.M_POS_LON + point[0] / (111320 * Math.cos(latRadians)),
+            M_POS_LONG: current.M_POS_LONG + point[0] / (111320 * Math.cos(latRadians)),
             M_POS_LAT: current.M_POS_LAT + point[1] / 111320,
             altitude: point[2] / 1000,
           }
@@ -249,7 +249,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
         }
         traces.push({
           type: "mesh3d", name: "Distance limit exceeded", showlegend: true,
-          x: vertices.map(point => point.M_POS_LON),
+          x: vertices.map(point => point.M_POS_LONG),
           y: vertices.map(point => point.M_POS_LAT),
           z: vertices.map(point => point.altitude),
           i: faceI, j: faceJ, k: faceK,
@@ -463,8 +463,8 @@ _PLAYER_HTML = """
 <div class="trajectory-graph-stage">
   <div id="trajectory-plot"></div>
   <div class="trajectory-route-toggles" aria-label="Visible flight layers">
-    <label><input id="trajectory-route-1" type="checkbox" checked /><span class="route-color route-one"></span>Flight object 1 curve</label>
-    <label id="trajectory-route-2-label"><input id="trajectory-route-2" type="checkbox" checked /><span class="route-color route-two"></span>Flight object 2 curve</label>
+    <label><input id="trajectory-route-1" type="checkbox" checked /><span class="route-color route-one"></span>MMC flight trajectory</label>
+    <label id="trajectory-route-2-label"><input id="trajectory-route-2" type="checkbox" checked /><span class="route-color route-two"></span>SMC flight trajectory</label>
     <label id="trajectory-ocean-label" hidden><input id="trajectory-ocean" type="checkbox" checked /><span class="route-color ocean-object"></span>Ocean</label>
   </div>
   <div class="trajectory-fps-control">

@@ -6,7 +6,7 @@ from framework.terrain import ocean_surface
 from framework.trajectory import (
     SECONDARY_TRAJECTORY_COLUMNS,
     missing_trajectory_columns,
-    prepare_trajectory,
+    dataset_trajectory,
     trajectory_identity,
 )
 from framework.trajectory_chart import (
@@ -38,7 +38,7 @@ if missing:
         st.info("Return to Load CSV and include the missing route coordinates.")
     st.stop()
 
-prepared = prepare_trajectory(df_full, MAX_ANIMATION_FRAMES)
+prepared = dataset_trajectory(st.session_state.get("dataset"), df_full, MAX_ANIMATION_FRAMES)
 trajectory = prepared.frame
 export_view = None
 identity = None
@@ -70,12 +70,12 @@ if prepared.invalid_rows:
 if prepared.startup_rows:
     unit = "row" if prepared.startup_rows == 1 else "rows"
     st.caption(
-        f"Skipped {prepared.startup_rows:,} initial {unit} with zero M_POS_LON, M_POS_LAT, or altitude."
+        f"Skipped {prepared.startup_rows:,} initial {unit} with zero M_POS_LONG, M_POS_LAT, or altitude."
     )
 if len(trajectory) < 2:
     message = "At least two valid trajectory records are required for simulation."
     if prepared.startup_rows:
-        message += " Playback starts when every aircraft has nonzero M_POS_LON, M_POS_LAT, and altitude."
+        message += " Playback starts when every aircraft has nonzero M_POS_LONG, M_POS_LAT, and altitude."
     st.info(message)
     st.stop(batch_skip=message)
 if prepared.reduced:

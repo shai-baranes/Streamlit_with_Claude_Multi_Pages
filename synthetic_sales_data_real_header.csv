@@ -3,8 +3,8 @@
 % start time : 08/12/2026 15:32:41.152 927
 % step 10.000 ms
 % slot time : 15:32:41.152 927 - 15:37:42.570 286
-% Time,Date,Year,Quarter,Month,MonthNum,Seconds,Region,Country,Category,Product,Segment,Channel,Sales_Rep,Revenue,Units,Cost,Profit,Margin_%,Deal_Won,M_POS_LON,M_POS_LAT,M_POS_ALT,s_pos_lon,s_pos_lat,s_pos_alt,Power_1,Power_2,Power_3,Power_4
-36181.801711,01/01/2022,2022,Q1,Jan,1,50.0,North America,Mexico,Hardware,Network Hub,Mid-Market,Partner,Rep_14,35622.39,47,14744.7,20877.69,58.6,TRUE,0,0,0,0,0,0,OFF,OFF,OFF,OFF
+% Time,Date,Year,Quarter,Month,MonthNum,Seconds,Region,Country,Category,Product,Segment,Channel,Sales_Rep,Revenue,Units,Cost,Profit,Margin_%,Deal_Won,M_POS_LONG,M_POS_LAT,M_POS_ALT,smc_pos_lon,smc_pos_lat,smc_pos_alt,Power_1,Power_2,Power_3,Power_4
+36181.801711,01/01/2022,2022,Q1,Jan,1,50.0,North America,Mexico,Hardware,Network Hub,Mid-Market,Partner,Rep_14,35622.39,47,14744.7,20877.69,58.6,TRUE,0,0,0,0,0,0,OFF, OFF,OFF, OFF
 36181.801711,01/01/2022,2022,Q1,Jan,1,50.0,North America,Mexico,Hardware,Network Hub,Mid-Market,Partner,Rep_14,35622.39,47,14744.7,20877.69,58.6,TRUE,34.781800,32.085300,300.0,34.792648,32.076716,526.7,OFF,OFF,OFF,OFF
 36181.811711,01/01/2022,2022,Q1,Jan,1,50.5,Middle East & Africa,Saudi Arabia,Cloud,Kubernetes,Mid-Market,Direct,Rep_10,3512.73,29,2006.87,1505.86,42.9,FALSE,34.783223,32.086591,300.3,34.794090,32.077990,528.0,OFF,OFF,OFF,OFF
 36181.821711,02/01/2022,2022,Q1,Jan,1,51.0,Asia-Pacific,India,Consulting,Strategy,Mid-Market,Partner,Rep_18,15827.01,27,6630.39,9196.62,58.1,FALSE,34.784647,32.087882,301.2,34.795533,32.079263,529.8,OFF,OFF,OFF,OFF

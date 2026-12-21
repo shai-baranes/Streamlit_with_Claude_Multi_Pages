@@ -70,7 +70,7 @@ export default async function(component) {
     status.textContent = player.state.status[0].toUpperCase() + player.state.status.slice(1)
     elapsed.textContent = `${current.Seconds.toFixed(1)} s`
     altitude.textContent = `${Math.round(current.M_POS_ALT).toLocaleString()} m`
-    position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LON.toFixed(4)}`
+    position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LONG.toFixed(4)}`
     frame.textContent = `${(player.state.index + 1).toLocaleString()} / ${rows.length.toLocaleString()}`
     progress.max = String(lastIndex)
     progress.value = String(player.state.index)
@@ -92,13 +92,13 @@ export default async function(component) {
     const traces = [
       {
         type: "scatter3d", mode: "lines", name: "Complete route",
-        x: rows.map(row => row.M_POS_LON), y: rows.map(row => row.M_POS_LAT),
+        x: rows.map(row => row.M_POS_LONG), y: rows.map(row => row.M_POS_LAT),
         z: rows.map(row => row.M_POS_ALT / 1000),
         line: {color: "rgba(120, 130, 145, 0.55)", width: 4}, hoverinfo: "skip",
       },
       {
         type: "scatter3d", mode: "lines", name: "Traveled route",
-        x: achieved.map(row => row.M_POS_LON), y: achieved.map(row => row.M_POS_LAT),
+        x: achieved.map(row => row.M_POS_LONG), y: achieved.map(row => row.M_POS_LAT),
         z: achieved.map(row => row.M_POS_ALT / 1000),
         customdata: achieved.map(row => [row.M_POS_ALT]),
         line: {color: "#2563eb", width: 7},
@@ -106,12 +106,12 @@ export default async function(component) {
       },
       {
         type: "scatter3d", mode: "markers", showlegend: false, hoverinfo: "skip",
-        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
+        x: [current.M_POS_LONG], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "rgba(220, 38, 38, 0.24)", size: 22},
       },
       {
         type: "scatter3d", mode: "markers+text", name: "Flight object",
-        x: [current.M_POS_LON], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
+        x: [current.M_POS_LONG], y: [current.M_POS_LAT], z: [current.M_POS_ALT / 1000],
         marker: {color: "#dc2626", size: 12, symbol: "diamond", line: {color: "#ffffff", width: 3}},
         text: ["✈"], textfont: {color: "#991b1b", size: 24}, textposition: "top center",
         customdata: [[current.Seconds, current.M_POS_ALT]],
@@ -324,7 +324,7 @@ def render_trajectory_player(
         }
     # JSON normalization converts pandas and NumPy scalar values for the frontend.
     rows = json.loads(
-        route[["Seconds", "M_POS_LON", "M_POS_LAT", "M_POS_ALT"]].to_json(
+        route[["Seconds", "M_POS_LONG", "M_POS_LAT", "M_POS_ALT"]].to_json(
             orient="records"
         )
     )

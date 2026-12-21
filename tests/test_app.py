@@ -62,9 +62,9 @@ def test_pages_sample(page, monkeypatch):
 def test_animated_map_requires_loaded_elapsed_time_and_coordinates():
     import pandas as pd
 
-    app = AppTest.from_file(str(ROOT / 'pages' / '2_📈_Animated_Trajectory_2.py')).run()
+    app = AppTest.from_file(str(ROOT / 'pages' / '2_✈️_2D_Flight_Trajectory.py')).run()
     assert app.warning and not app.get('plotly_chart')
-    frame = pd.DataFrame({'Seconds': [0, 1], 'M_POS_LAT': [32, 33], 'M_POS_LON': [34, 35]})
+    frame = pd.DataFrame({'Seconds': [0, 1], 'M_POS_LAT': [32, 33], 'M_POS_LONG': [34, 35]})
     app.session_state['df_full'] = frame
     app.run()
     assert 'Seconds elapsed' in app.warning[0].value and not app.get('plotly_chart')
@@ -302,6 +302,30 @@ st.metric('Rows', len(sidebar_filters(st.session_state['df_full'])))
     assert int(app.metric[0].value) == len(frame)
 
 
+def test_sales_filter_options_follow_active_dataset():
+    from framework.data import load_dataset
+    source = ROOT / 'synthetic_sales_data_real_header.csv'
+    first = load_dataset(source, source.name, ALWAYS_LOAD_COLUMNS)
+    second = load_dataset(source, source.name, ALWAYS_LOAD_COLUMNS)
+    second.frame["Region"] = "New region"
+    app = AppTest.from_string("""
+import streamlit as st
+from utils import sidebar_filters
+st.metric('Rows', len(sidebar_filters(st.session_state['df_full'])))
+""")
+    app.session_state['dataset'] = first
+    app.session_state['df_full'] = first.frame
+    app.run()
+    options = first.prepared["sales_filters"]
+    app.run()
+    assert first.prepared["sales_filters"] is options
+    app.session_state['dataset'] = second
+    app.session_state['df_full'] = second.frame
+    app.run()
+    assert second.prepared["sales_filters"][0]["Region"] == ["New region"]
+    assert first.prepared["sales_filters"] is options
+
+
 def test_sales_filters_with_missing_categories_and_constant_revenue():
     script = '''
 import streamlit as st
@@ -327,7 +351,7 @@ def test_header_only_dataset_has_explanation():
 
 
 def test_3d_flight_page_controls_and_missing_field_guidance():
-    page = next((ROOT / 'pages').glob('*3D_Flight_Simulation.py'))
+    page = next((ROOT / 'pages').glob('*3D_Flight_Trajectory.py'))
     sample = load_projection(
         ROOT / 'synthetic_sales_data_real_header.csv', ['% Time', *ALWAYS_LOAD_COLUMNS]
     )
@@ -363,11 +387,11 @@ def test_3d_flight_page_controls_and_missing_field_guidance():
 def test_3d_flight_page_explains_insufficient_rows_after_startup():
     import pandas as pd
 
-    page = next((ROOT / 'pages').glob('*3D_Flight_Simulation.py'))
+    page = next((ROOT / 'pages').glob('*3D_Flight_Trajectory.py'))
     sys.modules.pop('framework.trajectory_chart', None)
     app = AppTest.from_file(str(page))
     app.session_state['df_full'] = pd.DataFrame({
-        'Seconds elapsed': [0, 0, 0.01], 'M_POS_LON': [0, 34, 34],
+        'Seconds elapsed': [0, 0, 0.01], 'M_POS_LONG': [0, 34, 34],
         'M_POS_LAT': [32, 32, 32], 'M_POS_ALT': [100, 0, 100],
     })
     app.run()
@@ -378,7 +402,7 @@ def test_3d_flight_page_explains_insufficient_rows_after_startup():
 
 
 def test_3d_flight_page_resets_for_replaced_dataset():
-    page = next((ROOT / 'pages').glob('*3D_Flight_Simulation.py'))
+    page = next((ROOT / 'pages').glob('*3D_Flight_Trajectory.py'))
     sample = load_projection(
         ROOT / 'synthetic_sales_data_real_header.csv', ['% Time', *ALWAYS_LOAD_COLUMNS]
     )

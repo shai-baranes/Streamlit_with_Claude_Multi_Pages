@@ -214,6 +214,44 @@ def test_parquet_equivalence_and_fallback(monkeypatch):
     for cache in path.parent.glob('*.parquet'): cache.write_bytes(b'broken')
     pd.testing.assert_frame_equal(expected, data.load_projection(path, list(expected), True))
 
+
+def test_projection_cleans_only_text_and_preserves_source(tmp_path):
+    raw = ' state ,number,other\n" OFF ",1,"IN WINDOW"\n"\tON\t",2,"   "\n,3," NA "\n'
+    path = source(raw)
+    header = data.inspect_source(path)
+    for parquet in (False, True, True):
+        frame = data.load_dataset(path, 'states.csv', header.columns, parquet).frame
+        assert list(frame) == [' state ', 'number', 'other']
+        assert frame[' state '].iloc[:2].tolist() == ['OFF', 'ON']
+        assert pd.isna(frame[' state '].iloc[2])
+        assert frame['other'].iloc[0] == 'IN WINDOW'
+        assert pd.isna(frame['other'].iloc[1])
+        assert frame['other'].iloc[2] == 'NA'
+        assert frame['number'].tolist() == [1, 2, 3]
+    assert path.read_text() == raw
+    mixed = pd.Series([42, ' OFF ', '   ', None], dtype=object)
+    result = data.trim_text_values(mixed)
+    assert result.iloc[:2].tolist() == [42, 'OFF']
+    assert result.iloc[2:].isna().all()
+
+
+def test_report_time_reuse_preserves_precision_and_filtered_order():
+    path = source('% Time,signal\n1.0004,x\n1.0001,y\n1.0001,z\ninvalid,w\n')
+    dataset = data.load_dataset(path, 'time.csv', ['signal'])
+    frame = dataset.frame
+    times, sorted_times = data.report_time_views(dataset, frame, frame, '% Time')
+    assert sorted_times.index.tolist() == [1, 2, 0]
+    assert times.iloc[0] == 1.0004
+    assert pd.isna(times.iloc[3])
+    assert data.report_time_views(dataset, frame, frame, '% Time')[1] is sorted_times
+    subset = frame.loc[[0, 2, 3]]
+    selected, ordered = data.report_time_views(dataset, frame, subset, '% Time')
+    assert selected.index.tolist() == [0, 2, 3]
+    assert ordered.index.tolist() == [2, 0]
+    replacement = data.load_dataset(path, 'time.csv', ['signal'])
+    assert not replacement.prepared
+    assert data.report_time_views(replacement, replacement.frame, replacement.frame, '% Time')[1] is not sorted_times
+
 def test_operations():
     frame = pd.DataFrame({'time': [0,1,2,3], 'state': ['a','a','b','b'], 'v':[1,2,3,4]})
     assert filter_range(frame, 'v', 2, 3).v.tolist() == [2,3]

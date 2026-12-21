@@ -109,7 +109,7 @@ narrow the time interval on the CSV loader page and export again.
 
 ### Play an animated trajectory offline
 
-**Animated Trajectory 2** plots the loaded `M_POS_LAT` and `M_POS_LON` in
+**Animated Trajectory 2** plots the loaded `M_POS_LAT` and `M_POS_LONG` in
 `Seconds elapsed` order. Load a CSV with a leading `% Time` field or a supplied
 `Seconds elapsed` column. Narrowing the interval preserves the original times.
 The map skips invalid readings and leading (0, 0) positions. It shows up to
@@ -554,8 +554,8 @@ or deleting a row leaves the dialog open if other unsaved drafts remain.
 Closing or dismissing the dialog discards them.
 
 For example, a row with the keys `position, location` could contain
-`M_POS_LON`, `M_POS_LAT`, `M_POS_ALT`, `s_pos_lon`, `s_pos_lat`, and
-`s_pos_alt`. A separate row with `height, altitude` can contain just the
+`M_POS_LONG`, `M_POS_LAT`, `M_POS_ALT`, `smc_pos_lon`, `smc_pos_lat`, and
+`smc_pos_alt`. A separate row with `height, altitude` can contain just the
 two altitude fields. Keys and columns may appear on multiple rows.
 
 Open **Semantic search**. The search field receives keyboard focus automatically.
@@ -1050,7 +1050,11 @@ The legacy sales date transformation is applied when Date, Revenue, Region, and 
 
 The source is retained privately to permit later additional-field loading. Dataset replacement is atomic after successful parsing. Failed uploads/imports leave the active frame unchanged. Applying a new projection resets dependent controls; navigating pages does not. **Clear dataset** clears the session and deletes its private files. Abandoned files expire on subsequent home-page visits; directory leases refresh on page activity. Browser refresh or server restart may lose the session; disk files are not a restore/archive feature.
 
+During CSV import, surrounding whitespace is removed from text cells in each selected chunk. For example, `" OFF "` becomes `"OFF"`, and a whitespace-only cell becomes missing. Spaces inside values, source headers, metadata and the original file are preserved. The same cleanup applies to user-defined criteria and their previews. Criteria that explicitly compare against padded values need to use the trimmed value. Existing reader-specific rules for special values such as `NA` still apply. Reload an already open dataset to apply the new cleanup.
+
 Legacy widget and callback keys are namespaced per page. Shared sales filter keys use the shared utils scope. Whole-frame global legacy caches are bypassed to avoid retaining private frames across sessions; the selected frame itself is reused in session state.
+
+The active projection also retains reusable calculations on first use. Sales filter options and revenue bounds, the original-precision time series and stable sort order used by Stacked Values, and the reduced 2D and 3D routes are scoped to that single dataset. Time preparation is retained only for projections whose timestamp arrays fit within approximately 16 MiB. Sales option and route results are bounded. A new projection or cleared dataset releases these results. Filter-dependent rows, event gaps, and export generation continue to use the current selection.
 
 ## Performance and limits
 
@@ -1061,6 +1065,61 @@ The [native Streamlit uploader buffers files in RAM](https://docs.streamlit.io/k
 Parquet caches selected projections only. Adding columns reads the retained CSV and produces a different projection. Cache read/write failures fall back to CSV. Automatic conversion stays disabled: enable it only after representative conversion plus three reads beats four CSV reads **and** peak memory does not increase. [Arrow supports projected Parquet reads](https://arrow.apache.org/docs/python/parquet.html); current caches already contain the selected projection.
 
 Legacy charts retain their calculations and may be heavier than the Engineering Explorer. AgGrid previews are bounded and open the page containing the selected source row when expanding stacked mode; the Grid page control exposes the remaining rows. The enhanced legacy export retains its existing visible-grid export semantics. Engineering Explorer is the full-filtered-result export path.
+
+### Offline Windows page benchmark
+
+`benchmarks/windows_pages.py` compares application revisions and Python/Streamlit
+environments using one CSV on the Windows server. It runs the actual page scripts
+with AppTest for server-side timings and launches a separate loopback dashboard in
+Microsoft Edge for time to usable content. The production service can keep running.
+When measuring capacity, run at a time with comparable background load.
+
+Prepare the baseline and optimized source directories and separate Windows Python
+environments before transferring them to the offline machine. The tested baseline
+project uses Python 3.11 and Streamlit 1.63.0. Candidate environments can use
+Streamlit 1.68.0 and then Python 3.14.11 with the same versions of pandas, NumPy,
+PyArrow, Plotly and AgGrid where compatible. Use local Windows wheels for each
+Python version, and run `pip check` in each environment. Keep the original
+application and environment available for the baseline.
+
+The benchmark controller needs Python with `psutil` and Selenium 4 installed
+from local wheels. Use the installed Edge browser and transfer a compatible
+`msedgedriver.exe` from an online machine. The browser and driver must match
+in the first three version components
+([Microsoft Edge WebDriver guide](https://learn.microsoft.com/en-us/microsoft-edge/webdriver/)).
+The script receives the driver path explicitly and uses temporary browser profiles
+and private dataset stores.
+
+Example from PowerShell on the Windows server (adjust the four environment and
+source paths to your installations):
+
+```powershell
+$controller = 'C:\Bench\controller\Scripts\python.exe'
+& $controller .\benchmarks\windows_pages.py `
+  --csv 'C:\Data\synthetic_sales_data_real_header.csv' `
+  --edge-driver 'C:\tools\msedgedriver.exe' `
+  --case A 'C:\Bench\baseline' 'C:\Bench\py311-st163\Scripts\python.exe' `
+  --case B 'C:\Bench\baseline' 'C:\Bench\py311-st168\Scripts\python.exe' `
+  --case C 'C:\Bench\baseline' 'C:\Bench\py314-st168\Scripts\python.exe' `
+  --case D 'C:\Bench\optimized' 'C:\Bench\py314-st168\Scripts\python.exe' `
+  --runs 3 --output .\benchmark-results\windows-pages.json
+```
+
+Use one `--case` for a smoke test. Use the bundled stamped sample first because
+it contains the sales fields, power signals and both trajectories. Then repeat
+with a representative CSV. Override `--signals Power_1 Power_2` for different
+signal names. The full CSV is loaded for this benchmark, so choose data that
+fits the configured ingestion limits. For a headless benchmark, pass
+`--headless` consistently for every case.
+
+The JSON records installed versions, raw timings and medians, percentage
+changes relative to the first case, peak sampled
+server RSS, first page visits, repeat visits and Stacked Values widget changes.
+The AppTest timings measure server-side execution in a separate process and
+exclude client rendering. Edge timings include local rendering and UI readiness.
+The offline route readiness check does not require external map tiles. Missing
+Edge prerequisites or unavailable page results are recorded as errors, without
+an automatic download. Compare results locally before changing the service.
 
 ## Validation
 

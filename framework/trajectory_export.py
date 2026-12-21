@@ -11,7 +11,7 @@ def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, sho
 
     def payload():
         return json.dumps({
-            "route": list(samples[[ELAPSED_COLUMN, "M_POS_LAT", "M_POS_LON"]].itertuples(index=False, name=None)),
+            "route": list(samples[[ELAPSED_COLUMN, "M_POS_LAT", "M_POS_LONG"]].itertuples(index=False, name=None)),
             "coast": json.loads((assets / "trajectory_coastline.json").read_text(encoding="utf-8")),
             "zoom": zoom,
             "markerSize": marker_size,

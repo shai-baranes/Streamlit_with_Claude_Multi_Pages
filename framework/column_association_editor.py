@@ -536,7 +536,7 @@ def manage_dialog(st, store, rows, headers):
     _manage_column_picker(st, draft, headers, prefix)
     draft.typed = streamlit.text_area(
         "Additional column names (one per line)", value=draft.typed, key=typed_key,
-        placeholder="s_pos_lon\ns_pos_lat\ns_pos_alt", height=100,
+        placeholder="smc_pos_lon\nsmc_pos_lat\nsmc_pos_alt", height=100,
         on_change=lambda: setattr(draft, "typed", streamlit.session_state[typed_key]),
     )
     st.caption("Use exact CSV spelling, including capitalization and spaces. Names may be absent from this CSV.")

@@ -9,9 +9,9 @@ import pandas as pd
 from framework.config import ELAPSED_COLUMN
 
 
-MAP_COLUMNS = (ELAPSED_COLUMN, "M_POS_LON", "M_POS_LAT")
+MAP_COLUMNS = (ELAPSED_COLUMN, "M_POS_LONG", "M_POS_LAT")
 TRAJECTORY_COLUMNS = (*MAP_COLUMNS, "M_POS_ALT")
-SECONDARY_TRAJECTORY_COLUMNS = ("s_pos_lon", "s_pos_lat", "s_pos_alt")
+SECONDARY_TRAJECTORY_COLUMNS = ("smc_pos_lon", "smc_pos_lat", "smc_pos_alt")
 
 
 @dataclass(frozen=True)
@@ -55,11 +55,11 @@ def prepare_trajectory(
 
     valid = prepared.notna().all(axis=1)
     valid &= np.isfinite(prepared[ELAPSED_COLUMN])
-    valid &= prepared["M_POS_LON"].between(-180, 180)
+    valid &= prepared["M_POS_LONG"].between(-180, 180)
     valid &= prepared["M_POS_LAT"].between(-90, 90)
     if secondary:
-        valid &= prepared["s_pos_lon"].between(-180, 180)
-        valid &= prepared["s_pos_lat"].between(-90, 90)
+        valid &= prepared["smc_pos_lon"].between(-180, 180)
+        valid &= prepared["smc_pos_lat"].between(-90, 90)
     prepared = prepared.loc[valid]
     # Mergesort preserves source order for records with the same elapsed time.
     prepared = prepared.sort_values(ELAPSED_COLUMN, kind="mergesort")
@@ -72,7 +72,7 @@ def prepare_trajectory(
     uninitialized = all if map_only else any
     if len(prepared) and uninitialized(prepared[column].iat[0] == 0 for column in coordinates):
         if map_only:
-            ready = (prepared["M_POS_LON"].to_numpy() != 0) | (prepared["M_POS_LAT"].to_numpy() != 0)
+            ready = (prepared["M_POS_LONG"].to_numpy() != 0) | (prepared["M_POS_LAT"].to_numpy() != 0)
         else:
             ready = np.ones(len(prepared), dtype=bool)
             for column in coordinates:
@@ -88,6 +88,16 @@ def prepare_trajectory(
 
     return PreparedTrajectory(
         prepared.reset_index(drop=True), source_rows, invalid_rows, reduced, startup_rows
+    )
+
+
+def dataset_trajectory(dataset, frame, max_frames, *, map_only=False):
+    from framework.data import prepared_result
+
+    # Pages retain only their respective reduced route, never the full sorted frame.
+    return prepared_result(
+        dataset, frame, ("trajectory", map_only, max_frames),
+        lambda: prepare_trajectory(frame, max_frames, map_only=map_only),
     )
 
 
@@ -111,14 +121,14 @@ def trajectory_separation_meters(frame: pd.DataFrame) -> pd.Series:
     missing = [column for column in SECONDARY_TRAJECTORY_COLUMNS if column not in frame]
     if missing:
         raise ValueError("Missing secondary trajectory fields: " + ", ".join(missing))
-    lat_midpoint = np.radians((frame["M_POS_LAT"] + frame["s_pos_lat"]) / 2)
-    north_m = (frame["s_pos_lat"] - frame["M_POS_LAT"]) * 111_320
+    lat_midpoint = np.radians((frame["M_POS_LAT"] + frame["smc_pos_lat"]) / 2)
+    north_m = (frame["smc_pos_lat"] - frame["M_POS_LAT"]) * 111_320
     east_m = (
-        (frame["s_pos_lon"] - frame["M_POS_LON"])
+        (frame["smc_pos_lon"] - frame["M_POS_LONG"])
         * 111_320
         * np.cos(lat_midpoint)
     )
-    vertical_m = frame["s_pos_alt"] - frame["M_POS_ALT"]
+    vertical_m = frame["smc_pos_alt"] - frame["M_POS_ALT"]
     return pd.Series(
         np.sqrt(east_m**2 + north_m**2 + vertical_m**2), index=frame.index
     )

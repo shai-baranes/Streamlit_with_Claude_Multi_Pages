@@ -6,7 +6,8 @@ from framework.state import current_html_export, ui
 st = ui(__file__)
 import pandas as pd
 import numpy as np
-from framework.data import ELAPSED_COLUMN, inspect_report_time_origin, numeric_elapsed_seconds, rounded_milliseconds
+from framework.data import (ELAPSED_COLUMN, inspect_report_time_origin, numeric_elapsed_seconds,
+                            report_time_views, rounded_milliseconds)
 from framework.stacked_preset_editor import render_presets, trim_exclusions
 from framework.stacked_presets import VIEW_MODES
 
@@ -160,8 +161,7 @@ def build_view_cached(
     seconds: pd.Series,
     origin: float,
 ) -> tuple[pd.DataFrame, np.ndarray | None]:
-    # Sort just the time series and project only the displayed signal columns.
-    seconds = seconds.dropna().sort_values(kind="stable")
+    # The shared preparation supplies valid timestamps in stable chronological order.
     df = df.loc[seconds.index, list(selected_columns)]
     anchor_col = selected_columns[0]
 
@@ -348,8 +348,8 @@ selectable_columns = [c for c in df_filtered if c not in {time_col, ELAPSED_COLU
 
 @cache
 def filtered_times():
-    # A single script run can render both the live table and the offline export.
-    return numeric_elapsed_seconds(df_filtered[time_col])
+    # Keep the original order for exports and chronological order for event views.
+    return report_time_views(st.session_state.get("dataset"), df_full, df_filtered, time_col)
 
 
 def apply_preset_view(view) -> None:
@@ -437,7 +437,7 @@ def render_stacked_table() -> None:
     elif len(selected_columns) > 1:
         st.caption("Drag signal headers to reorder.")
 
-    seconds = filtered_times()
+    seconds, ordered_seconds = filtered_times()
     invalid_count = int(seconds.isna().sum())
     if invalid_count:
         st.warning(f"Skipped {invalid_count:,} rows with missing or invalid % Time readings.")
@@ -458,7 +458,7 @@ def render_stacked_table() -> None:
         selected_columns=tuple(selected_columns),
         view_mode=view_mode,
         compare_cols=compare_cols if view_mode == "Stacked by All" else (),
-        seconds=seconds,
+        seconds=ordered_seconds,
         origin=get_time_origin(),
     )
 
@@ -604,6 +604,6 @@ else:
         st.end_export_exclusion()
     from framework.stacked_export import export_stacked_table
     export_stacked_table(
-        report, df_filtered, st.session_state, time_col, filtered_times(), get_time_origin()
+        report, df_filtered, st.session_state, time_col, filtered_times()[0], get_time_origin()
     )
 st.finish_html_export() # end section of HTML export (started as: 'st = st.exportable_page(title="Stacked Values")' - usually end of file)

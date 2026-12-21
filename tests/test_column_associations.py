@@ -11,7 +11,7 @@ from framework.data import Dataset
 
 
 PAGE = Path(__file__).resolve().parents[1] / "pages" / "2_📚_Stacked_Values.py"
-POSITION = ("M_POS_LON", "M_POS_LAT", "M_POS_ALT", "s_pos_lon", "s_pos_lat", "s_pos_alt")
+POSITION = ("M_POS_LONG", "M_POS_LAT", "M_POS_ALT", "smc_pos_lon", "smc_pos_lat", "smc_pos_alt")
 GPS = ("GPS_X", "GPS_Y", "GPS_Z")
 
 
@@ -27,28 +27,28 @@ def test_many_to_many_and_header_resolution(store):
     assert store.list() == []
     assert not store.path.exists()
     store.save(["position", "location"], POSITION)
-    store.save(["height", "altitude"], ["M_POS_ALT", "s_pos_alt"])
+    store.save(["height", "altitude"], ["M_POS_ALT", "smc_pos_alt"])
     store.save(["POSITION", "GPS"], [*GPS, "M_POS_ALT"])
     rows = AssociationStore(store.path).list()
     assert search_columns(rows, " POS ") == (*POSITION, *GPS)
     assert search_columns(rows, "LOCATION") == POSITION
     assert search_columns(rows, "gps") == (*GPS, "M_POS_ALT")
-    assert search_columns(rows, "hei") == ("M_POS_ALT", "s_pos_alt")
+    assert search_columns(rows, "hei") == ("M_POS_ALT", "smc_pos_alt")
     assert search_columns(rows, "") == ()
     with pytest.raises(AssociationError, match="already exists"):
         store.save(["LOCATION", "Position"], list(reversed(POSITION)))
     # The exact unloaded header takes priority over the loaded case variant.
     matches = resolve_columns(
-        ["M_POS_ALT", "s_pos_alt", "gps_x", "missing", "Mixed"],
-        ["M_POS_ALT", "s_pos_alt", "S_POS_ALT", "GPS_X", "MIXED", "mixed"],
-        ["M_POS_ALT", "S_POS_ALT", "GPS_X", "mixed"],
+        ["M_POS_ALT", "smc_pos_alt", "gps_x", "missing", "Mixed"],
+        ["M_POS_ALT", "smc_pos_alt", "smc_pos_alt", "GPS_X", "MIXED", "mixed"],
+        ["M_POS_ALT", "smc_pos_alt", "GPS_X", "mixed"],
     )
     assert matches.loaded == ("M_POS_ALT", "GPS_X")
-    assert matches.unloaded == ("s_pos_alt",)
+    assert matches.unloaded == ("smc_pos_alt",)
     assert matches.missing == ("missing",)
     assert matches.ambiguous == (("Mixed", ("MIXED", "mixed")),)
     assert resolve_columns(["Mixed"], ["MIXED", "mixed"], ["mixed"], {"Mixed": "mixed"}).loaded == ("mixed",)
-    assert resolve_columns(["s_pos_alt"], ["S_POS_ALT"], ["S_POS_ALT"]).loaded == ("S_POS_ALT",)
+    assert resolve_columns(["smc_pos_alt"], ["smc_pos_alt"], ["smc_pos_alt"]).loaded == ("smc_pos_alt",)
 
 
 def test_protected_edits_current_password_and_overlapping_rows(store):
@@ -106,10 +106,10 @@ def page(tmp_path, loaded, headers):
 
 
 def test_page_search_and_session_isolation(store, tmp_path):
-    store.save(["height", "altitude"], ["M_POS_ALT", "s_pos_alt", "RADAR_ALT", "absent"])
+    store.save(["height", "altitude"], ["M_POS_ALT", "smc_pos_alt", "RADAR_ALT", "absent"])
     store.save(["HEIGHT", "position"], ["M_POS_ALT"])
-    author = page(tmp_path, ["anchor", "M_POS_ALT", "S_POS_ALT"], ["anchor", "M_POS_ALT", "S_POS_ALT", "RADAR_ALT"])
-    reader = page(tmp_path, ["anchor", "s_pos_alt"], ["anchor", "s_pos_alt"])
+    author = page(tmp_path, ["anchor", "M_POS_ALT", "smc_pos_alt"], ["anchor", "M_POS_ALT", "smc_pos_alt", "RADAR_ALT"])
+    reader = page(tmp_path, ["anchor", "smc_pos_alt"], ["anchor", "smc_pos_alt"])
     widget(author, "multiselect", "Select columns to display").set_value(["anchor"]).run()
     widget(author, "button", "Semantic search").click().run()
     search = widget(author, "selectbox", "Search association keys")
@@ -118,20 +118,20 @@ def test_page_search_and_session_isolation(store, tmp_path):
     # AppTest cannot submit custom selectbox options. The pure search tests and
     # browser checks exercise arbitrary partial queries.
     search.set_value("height").run()
-    assert list(available_checks(author)) == ["M_POS_ALT", "S_POS_ALT"]
+    assert list(available_checks(author)) == ["M_POS_ALT", "smc_pos_alt"]
     assert any("In CSV but not loaded" in caption.value for caption in author.caption)
     assert any("RADAR_ALT" in text.value for text in author.text)
     assert any("absent" in text.value for text in author.text)
     widget(author, "button", "Select all (2)").click().run()
     widget(author, "button", "Add selected (2)").click().run()
-    assert widget(author, "multiselect", "Select columns to display").value == ["anchor", "M_POS_ALT", "S_POS_ALT"]
+    assert widget(author, "multiselect", "Select columns to display").value == ["anchor", "M_POS_ALT", "smc_pos_alt"]
     assert widget(reader, "multiselect", "Select columns to display").value == []
     widget(reader, "button", "Semantic search").click().run()
     widget(reader, "selectbox", "Search association keys").set_value("height").run()
-    assert list(available_checks(reader)) == ["s_pos_alt"]
-    available_checks(reader)["s_pos_alt"].check().run()
+    assert list(available_checks(reader)) == ["smc_pos_alt"]
+    available_checks(reader)["smc_pos_alt"].check().run()
     widget(reader, "button", "Add selected (1)").click().run()
-    assert widget(reader, "multiselect", "Select columns to display").value == ["s_pos_alt"]
+    assert widget(reader, "multiselect", "Select columns to display").value == ["smc_pos_alt"]
     assert not author.exception and not reader.exception
 
 
@@ -166,14 +166,14 @@ def test_page_ambiguous_header_preserves_exclusions(store, tmp_path):
 
 
 def test_checkbox_filter_preserves_hidden_selections_and_order(store, tmp_path):
-    columns = ["M_POS_LON", "M_POS_ALT", "s_pos_alt", *[f"POS_{i}" for i in range(27)]]
+    columns = ["M_POS_LONG", "M_POS_ALT", "smc_pos_alt", *[f"POS_{i}" for i in range(27)]]
     store.save(["position"], columns)
     store.save(["height"], columns[1:3])
     app = page(tmp_path, columns, columns)
     widget(app, "button", "Semantic search").click().run()
     widget(app, "selectbox", "Search association keys").set_value("position").run()
     assert list(available_checks(app)) == columns
-    available_checks(app)["M_POS_LON"].check().run()
+    available_checks(app)["M_POS_LONG"].check().run()
     widget(app, "text_input", "Filter columns").set_value("alt").run()
     assert list(available_checks(app)) == columns[1:3]
     widget(app, "button", "Select all filtered (2)").click().run()
@@ -211,18 +211,18 @@ def test_page_manage_and_protected_confirmation(store, tmp_path):
     widget(app, "text_input", "Association keys").set_value("height, altitude")
     available_checks(app)["M_POS_ALT"].check().run()
     available_checks(app)["RADAR_ALT"].check().run()
-    widget(app, "text_area", "Additional column names (one per line)").set_value("s_pos_alt")
+    widget(app, "text_area", "Additional column names (one per line)").set_value("smc_pos_alt")
     widget(app, "button", "Review changes").click().run()
     assert not store.list()
     widget(app, "button", "Back to edit").click().run()
     assert widget(app, "text_input", "Association keys").value == "height, altitude"
-    assert widget(app, "text_area", "Additional column names (one per line)").value == "s_pos_alt"
+    assert widget(app, "text_area", "Additional column names (one per line)").value == "smc_pos_alt"
     assert available_checks(app)["RADAR_ALT"].value
     widget(app, "button", "Review changes").click().run()
     widget(app, "button", "Confirm save").click().run()
     row, = store.list()
     assert row.keys == ("height", "altitude")
-    assert row.columns == ("M_POS_ALT", "RADAR_ALT", "s_pos_alt")
+    assert row.columns == ("M_POS_ALT", "RADAR_ALT", "smc_pos_alt")
     criteria_store.PASSWORD_PATH.write_text("secret\n", encoding="ascii")
     widget(app, "button", "Manage associations").click().run()
     widget(app, "segmented_control", "Choose an action").set_value("Edit existing").run()

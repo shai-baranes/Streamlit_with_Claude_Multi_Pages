@@ -19,6 +19,7 @@ from html import escape
 import io
 from pathlib import Path
 import re
+import sys
 import tomllib
 from typing import TextIO
 import streamlit as st
@@ -318,6 +319,23 @@ def require_data() -> pd.DataFrame:
 
 
 # ── Sidebar filters ───────────────────────────────────────────────────────────
+def sales_filter_options(frame):
+    from framework.data import prepared_result
+
+    def build():
+        choices = {name: sorted(frame[name].dropna().unique().tolist())
+                   for name in ("Year", "Region", "Category", "Segment")}
+        return choices, float(frame["Revenue"].min()), float(frame["Revenue"].max())
+
+    # Unexpectedly high-cardinality sales fields should not become a retained copy.
+    def bounded(result):
+        return sum(sys.getsizeof(value) for values in result[0].values()
+                   for value in values) <= 1024**2
+
+    return prepared_result(st.session_state.get("dataset"), frame, "sales_filters",
+                           build, retain=bounded)
+
+
 def sidebar_filters(df_full: pd.DataFrame) -> pd.DataFrame:
     """
     Renders all sidebar filters and returns the filtered DataFrame.
@@ -327,6 +345,7 @@ def sidebar_filters(df_full: pd.DataFrame) -> pd.DataFrame:
     # Generic files bypass sales-only filters; Engineering Explorer supplies field filters.
     if not {"Year", "Region", "Category", "Segment", "Revenue", "Deal_Won"}.issubset(df_full.columns):
         return df_full
+    choices, rev_min, rev_max = sales_filter_options(df_full)
     with st.sidebar:
         st.image("https://streamlit.io/images/brand/streamlit-mark-color.png", width=40) # TBD replace it with a locally saved image to avoid external dependency   
         st.title("🎛️ Filters")
@@ -351,28 +370,26 @@ def sidebar_filters(df_full: pd.DataFrame) -> pd.DataFrame:
         # Missing category values cannot be sorted alongside strings in widget options.
         selected_years = _all_multiselect(
             "Years", "📅",
-            sorted(df_full["Year"].dropna().unique().tolist()),
+            choices["Year"],
             "all_years_cb", "ms_years", "ms_years_prev",
         )
         selected_regions = _all_multiselect(
             "Regions", "🌍",
-            sorted(df_full["Region"].dropna().unique().tolist()),
+            choices["Region"],
             "all_regions_cb", "ms_regions", "ms_regions_prev",
         )
         selected_categories = _all_multiselect(
             "Categories", "🏷️",
-            sorted(df_full["Category"].dropna().unique().tolist()),
+            choices["Category"],
             "all_cats_cb", "ms_categories", "ms_categories_prev",
         )
         selected_segments = _all_multiselect(
             "Segments", "🎯",
-            sorted(df_full["Segment"].dropna().unique().tolist()),
+            choices["Segment"],
             "all_segs_cb", "ms_segments", "ms_segments_prev",
         )
 
         st.markdown("---")
-        rev_min = float(df_full["Revenue"].min())
-        rev_max = float(df_full["Revenue"].max())
         # Constant or empty revenue ranges cannot be represented by a Streamlit slider.
         revenue_range = (rev_min, rev_max)
         if pd.notna(rev_min) and pd.notna(rev_max) and rev_min < rev_max:

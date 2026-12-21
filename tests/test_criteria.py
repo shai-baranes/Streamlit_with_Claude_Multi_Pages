@@ -44,6 +44,15 @@ def test_sample_complete_source_even_with_projection():
     assert "122, 142, 162, 182" in power.observed
 
 
+def test_user_defined_criteria_share_text_cleanup(tmp_path):
+    active = dataset(tmp_path, '% Time,State\n0," OFF "\n1,"IN WINDOW"\n2,"   "\n', ["% Time"])
+    rule = custom_rule(
+        'df["State"].iloc[0] == "OFF" and df["State"].iloc[1] == "IN WINDOW" and df["State"].isna().sum() == 1'
+    )
+    run = verify(active, replace(STARTER, criteria=(rule,)), chunk_rows=1)
+    assert run.results[0].status == PASS
+
+
 def test_sampling_boundaries_original_order_and_missing_columns(tmp_path):
     active = dataset(tmp_path,
                      "% Report details\n%  Time ,Seconds\n90000,100\n90000.009,101\n"

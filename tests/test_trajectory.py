@@ -9,6 +9,7 @@ from framework.data import load_dataset, load_projection
 from framework.trajectory import (
     SECONDARY_TRAJECTORY_COLUMNS,
     advance_frame,
+    dataset_trajectory,
     missing_trajectory_columns,
     prepare_trajectory,
     trajectory_separation_meters,
@@ -20,13 +21,28 @@ import framework.terrain as terrain_module
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_prepared_routes_are_projection_private_and_separate():
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    first = load_dataset(path, path.name, ALWAYS_LOAD_COLUMNS)
+    second = load_dataset(path, path.name, ALWAYS_LOAD_COLUMNS)
+    route_2d = dataset_trajectory(first, first.frame, 120, map_only=True)
+    route_3d = dataset_trajectory(first, first.frame, 300)
+    assert dataset_trajectory(first, first.frame, 120, map_only=True) is route_2d
+    assert dataset_trajectory(first, first.frame, 300) is route_3d
+    assert len(route_2d.frame) <= 120 and len(route_3d.frame) <= 300
+    assert route_2d is not route_3d
+    other_route = dataset_trajectory(second, second.frame, 300)
+    assert other_route is not route_3d
+    pd.testing.assert_frame_equal(other_route.frame, route_3d.frame)
+
+
 def test_sample_trajectory_profile():
     path = ROOT / "synthetic_sales_data_real_header.csv"
     source = load_dataset(path, path.name, ALWAYS_LOAD_COLUMNS).frame
     assert len(source) == 1_501
     assert list(source.columns) == ["% Time", *ALWAYS_LOAD_COLUMNS, "Seconds elapsed"]
     trajectory_columns = (
-        "M_POS_LON", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS
+        "M_POS_LONG", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS
     )
     assert set(trajectory_columns).issubset(ALWAYS_LOAD_COLUMNS)
     assert source[["Seconds", "Seconds elapsed", *trajectory_columns]].notna().all().all()
@@ -43,19 +59,19 @@ def test_sample_trajectory_profile():
     assert frame["Seconds elapsed"].tolist() == pytest.approx(
         [*(index * 0.01 for index in range(1499)), 14.998]
     )
-    assert frame["M_POS_LON"].between(34.6, 35.9).all()
+    assert frame["M_POS_LONG"].between(34.6, 35.9).all()
     assert frame["M_POS_LAT"].between(31.9, 33.5).all()
     assert frame["M_POS_ALT"].between(250, 12_500).all()
     # The synthetic profile climbs, cruises high, and finishes after a descent.
     assert frame.loc[400:1100, "M_POS_ALT"].median() > 10_000
     assert frame["M_POS_ALT"].iloc[-1] < frame.loc[750, "M_POS_ALT"]
-    assert frame["s_pos_lon"].between(34.6, 35.9).all()
-    assert frame["s_pos_lat"].between(31.9, 33.5).all()
-    assert frame["s_pos_alt"].between(250, 12_800).all()
+    assert frame["smc_pos_lon"].between(34.6, 35.9).all()
+    assert frame["smc_pos_lat"].between(31.9, 33.5).all()
+    assert frame["smc_pos_alt"].between(250, 12_800).all()
     # The second aircraft stays adjacent while its smooth lateral spacing changes.
-    north_km = (frame["s_pos_lat"] - frame["M_POS_LAT"]) * 111.32
+    north_km = (frame["smc_pos_lat"] - frame["M_POS_LAT"]) * 111.32
     east_km = (
-        (frame["s_pos_lon"] - frame["M_POS_LON"])
+        (frame["smc_pos_lon"] - frame["M_POS_LONG"])
         * 111.32
         * np.cos(np.radians(frame["M_POS_LAT"]))
     )
@@ -80,7 +96,7 @@ def test_preparation_coerces_sorts_filters_and_reduces():
     frame = pd.DataFrame(
         {
             "Seconds elapsed": [3, "1", 2, 4, 5],
-            "M_POS_LON": [35, "34.8", 181, 35.2, 35.3],
+            "M_POS_LONG": [35, "34.8", 181, 35.2, 35.3],
             "M_POS_LAT": [33, "32", 32.5, None, 33.2],
             "M_POS_ALT": [1000, "500", 800, 900, 1100],
         }
@@ -95,17 +111,17 @@ def test_preparation_coerces_sorts_filters_and_reduces():
 def test_preparation_keeps_complete_secondary_route_on_shared_frames():
     frame = pd.DataFrame(
         {
-            "Seconds elapsed": [1, 0], "M_POS_LON": [35, 34], "M_POS_LAT": [33, 32],
-            "M_POS_ALT": [1000, 500], "s_pos_lon": [35.01, 34.01],
-            "s_pos_lat": [32.99, 31.99], "s_pos_alt": [1100, 600],
+            "Seconds elapsed": [1, 0], "M_POS_LONG": [35, 34], "M_POS_LAT": [33, 32],
+            "M_POS_ALT": [1000, 500], "smc_pos_lon": [35.01, 34.01],
+            "smc_pos_lat": [32.99, 31.99], "smc_pos_alt": [1100, 600],
         }
     )
     result = prepare_trajectory(frame)
     assert list(result.frame.columns) == [
-        "Seconds elapsed", "M_POS_LON", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS
+        "Seconds elapsed", "M_POS_LONG", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS
     ]
     assert result.frame["Seconds elapsed"].tolist() == [0, 1]
-    assert result.frame["s_pos_alt"].tolist() == [600, 1100]
+    assert result.frame["smc_pos_alt"].tolist() == [600, 1100]
     separation = trajectory_separation_meters(result.frame)
     assert len(separation) == 2 and (separation > 0).all()
 
@@ -114,12 +130,12 @@ def test_elapsed_time_alone_controls_sort_validation_and_identity():
     frame = pd.DataFrame({
         "Seconds": [1, 2, 3, 4, 5],
         "Seconds elapsed": [0.021, np.inf, None, 0.010, 0.010],
-        "M_POS_LON": [35, 36, 37, 38, 39], "M_POS_LAT": 32, "M_POS_ALT": 100,
+        "M_POS_LONG": [35, 36, 37, 38, 39], "M_POS_LAT": 32, "M_POS_ALT": 100,
     })
     result = prepare_trajectory(frame)
     assert result.invalid_rows == 2
     assert result.frame["Seconds elapsed"].tolist() == [0.010, 0.010, 0.021]
-    assert result.frame.M_POS_LON.tolist() == [38, 39, 35]
+    assert result.frame.M_POS_LONG.tolist() == [38, 39, 35]
     assert trajectory_identity(frame) == trajectory_identity(frame.drop(columns="Seconds"))
     assert trajectory_identity(frame) != trajectory_identity(frame.assign(**{"Seconds elapsed": 0}))
 
@@ -127,39 +143,39 @@ def test_elapsed_time_alone_controls_sort_validation_and_identity():
 def test_map_uses_primary_coordinates_and_retains_elapsed_endpoints():
     frame = pd.DataFrame({
         "Seconds elapsed": [0, 0.1, 0.1, 0.2, 0.3, 0.4, np.inf],
-        "M_POS_LON": [0, 0, 34, 35, 36, 37, 38],
+        "M_POS_LONG": [0, 0, 34, 35, 36, 37, 38],
         "M_POS_LAT": [0, 32, 32, 91, 33, 0, 33],
-        "M_POS_ALT": [None] * 7, "s_pos_lon": 181, "s_pos_lat": 91, "s_pos_alt": 0,
+        "M_POS_ALT": [None] * 7, "smc_pos_lon": 181, "smc_pos_lat": 91, "smc_pos_alt": 0,
     })
     route = prepare_trajectory(frame, max_frames=3, map_only=True)
     assert route.invalid_rows == 2 and route.startup_rows == 1 and route.reduced
-    assert list(route.frame) == ["Seconds elapsed", "M_POS_LON", "M_POS_LAT"]
+    assert list(route.frame) == ["Seconds elapsed", "M_POS_LONG", "M_POS_LAT"]
     assert route.frame["Seconds elapsed"].tolist() == [0.1, 0.1, 0.4]
-    assert route.frame.M_POS_LON.tolist() == [0, 34, 37]
+    assert route.frame.M_POS_LONG.tolist() == [0, 34, 37]
 
 
 def test_trim_only_initial_zeros_after_stable_sort_before_reduction():
     frame = pd.DataFrame({
         "Seconds elapsed": [53, 49, 48, 50, 50, 51, 52, 54],
-        "M_POS_LON": [34, 0, 181, 34, 35, 0, 34, 36],
+        "M_POS_LONG": [34, 0, 181, 34, 35, 0, 34, 36],
         "M_POS_LAT": [32, 32, 32, "0", 33, 32, 0, 34],
         "M_POS_ALT": [100, 100, 100, 100, 200, 100, 50, 0],
     })
     result = prepare_trajectory(frame)
     assert result.invalid_rows == 1 and result.startup_rows == 2
     assert result.frame["Seconds elapsed"].tolist() == [50, 51, 52, 53, 54]
-    assert result.frame.M_POS_LON.tolist() == [35, 0, 34, 34, 36]
+    assert result.frame.M_POS_LONG.tolist() == [35, 0, 34, 34, 36]
     assert result.frame.M_POS_LAT.tolist() == [33, 32, 0, 32, 34]
     reduced = prepare_trajectory(frame, max_frames=3)
     assert reduced.reduced and reduced.frame["Seconds elapsed"].tolist() == [50, 52, 54]
     assert reduced.frame.M_POS_ALT.tolist() == [200, 50, 0]
 
 
-@pytest.mark.parametrize("column", ["M_POS_LON", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS])
+@pytest.mark.parametrize("column", ["M_POS_LONG", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS])
 def test_both_aircraft_start_on_the_first_shared_nonzero_sample(column):
     frame = pd.DataFrame({
-        "Seconds elapsed": [0, 1, 2, 3], "M_POS_LON": 34, "M_POS_LAT": 32, "M_POS_ALT": 100,
-        "s_pos_lon": 35, "s_pos_lat": 33, "s_pos_alt": 120,
+        "Seconds elapsed": [0, 1, 2, 3], "M_POS_LONG": 34, "M_POS_LAT": 32, "M_POS_ALT": 100,
+        "smc_pos_lon": 35, "smc_pos_lat": 33, "smc_pos_alt": 120,
     })
     assert prepare_trajectory(frame).frame["Seconds elapsed"].iloc[0] == 0
     frame.loc[[0, 1, 3], column] = 0
@@ -174,12 +190,12 @@ def test_both_aircraft_start_on_the_first_shared_nonzero_sample(column):
 
 
 def test_preparation_requires_fields_and_frame_capacity():
-    with pytest.raises(ValueError, match="M_POS_LON"):
+    with pytest.raises(ValueError, match="M_POS_LONG"):
         prepare_trajectory(pd.DataFrame({"Seconds elapsed": [0]}))
     with pytest.raises(ValueError, match="at least 2"):
         prepare_trajectory(pd.DataFrame(columns=[*ALWAYS_LOAD_COLUMNS, "Seconds elapsed"]), 1)
     assert missing_trajectory_columns(pd.DataFrame({"Seconds elapsed": []})) == [
-        "M_POS_LON",
+        "M_POS_LONG",
         "M_POS_LAT",
         "M_POS_ALT",
     ]
@@ -187,7 +203,7 @@ def test_preparation_requires_fields_and_frame_capacity():
 
 def test_identity_and_playback_boundaries():
     frame = pd.DataFrame(
-        {"Seconds elapsed": [0, 1], "M_POS_LON": [34, 35], "M_POS_LAT": [32, 33], "M_POS_ALT": [0, 1]}
+        {"Seconds elapsed": [0, 1], "M_POS_LONG": [34, 35], "M_POS_LAT": [32, 33], "M_POS_ALT": [0, 1]}
     )
     assert trajectory_identity(frame, "version-a") == "version-a"
     assert trajectory_identity(frame) != trajectory_identity(frame.assign(M_POS_ALT=[0, 2]))
@@ -226,23 +242,23 @@ def test_warning_sleeve_uses_mesh_geometry():
 def test_ocean_uses_only_primary_endpoints_in_either_direction(monkeypatch):
     monkeypatch.setattr(terrain_module, "ENABLE_OCEAN", True)
     route = pd.DataFrame({
-        "M_POS_LON": [35, 38, 34], "M_POS_LAT": [32, 29, 33],
-        "s_pos_lon": [37, 39, 38], "s_pos_lat": [34, 35, 36],
+        "M_POS_LONG": [35, 38, 34], "M_POS_LAT": [32, 29, 33],
+        "smc_pos_lon": [37, 39, 38], "smc_pos_lat": [34, 35, 36],
     })
     ocean = terrain_module.ocean_surface(route)
     assert ocean == terrain_module.ocean_surface(route.iloc[::-1])
     assert ocean == {
-        "M_POS_LON": [34, 35, 35, 34],
+        "M_POS_LONG": [34, 35, 35, 34],
         "M_POS_LAT": [32, 32, 33, 33],
         "altitude_km": [0, 0, 0, 0],
     }
 
 
-@pytest.mark.parametrize(("M_POS_LON", "M_POS_LAT"), [(34, 32), (180, -90), (-180, 90)])
-def test_ocean_has_nonzero_width_for_coincident_endpoints(M_POS_LON, M_POS_LAT):
-    route = pd.DataFrame({"M_POS_LON": [M_POS_LON] * 2, "M_POS_LAT": [M_POS_LAT] * 2})
+@pytest.mark.parametrize(("M_POS_LONG", "M_POS_LAT"), [(34, 32), (180, -90), (-180, 90)])
+def test_ocean_has_nonzero_width_for_coincident_endpoints(M_POS_LONG, M_POS_LAT):
+    route = pd.DataFrame({"M_POS_LONG": [M_POS_LONG] * 2, "M_POS_LAT": [M_POS_LAT] * 2})
     ocean = terrain_module.ocean_surface(route)
-    for axis, limit in (("M_POS_LON", 180), ("M_POS_LAT", 90)):
+    for axis, limit in (("M_POS_LONG", 180), ("M_POS_LAT", 90)):
         low, high = min(ocean[axis]), max(ocean[axis])
         assert -limit <= low < high <= limit
         assert high - low <= 0.000201
