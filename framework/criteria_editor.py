@@ -567,7 +567,27 @@ def open_remove(st, index):
     st.session_state["confirm_remove"] = True
 
 
-def rule_editor(st, draft, dataset):
+def add_criterion(st, draft, checked, store):
+    rules = (*draft.criteria, checked)
+    origins = criterion_origins(st, draft)
+    base = st.session_state["base_suite"]
+    if base.id == STARTER.id or base.revision == 0:
+        # Built-in and unnamed suites cannot be published without a name.
+        commit_draft(st, draft, rules, len(draft.criteria), origins=(*origins, None))
+        return
+    # Publish only the new row, never other pending edits or removals.
+    # Use the original revision for optimistic concurrency control.
+    written = store.save(base.name, (*base.criteria, checked), previous=base)
+    st.session_state["base_suite"] = written
+    message = f"Criterion saved to {written.name} (revision {written.revision})."
+    if previous_notice := st.session_state.get("criterion_notice"):
+        message = f"{previous_notice} {message}"
+    st.session_state["criterion_notice"] = message
+    commit_draft(st, replace(draft, revision=written.revision), rules, len(draft.criteria),
+                 origins=(*origins, len(base.criteria)))
+
+
+def rule_editor(st, draft, dataset, store):
     index = st.session_state["editor_index"]
     adding = index is None
     rules = list(draft.criteria)
@@ -600,6 +620,10 @@ def rule_editor(st, draft, dataset):
             return
 
         if adding:
+            if draft.id == STARTER.id or draft.revision == 0:
+                st.caption("Save as a named suite to persist criteria in this draft.")
+            else:
+                st.caption("Adding saves the new criterion to the shared suite immediately. Other draft changes stay unsaved.")
             kind = st.selectbox("Criterion template", list(RULES), format_func=lambda key: RULES[key].label,
                                 key="criterion_template")
         else:
@@ -669,8 +693,13 @@ def rule_editor(st, draft, dataset):
             if removed_prints:
                 st.session_state["criterion_notice"] = "Debug print() statements were removed from the criterion."
             if adding:
-                commit_draft(st, draft, [*rules, checked], len(rules),
-                             origins=(*criterion_origins(st, draft), None))
+                try:
+                    add_criterion(st, draft, checked, store)
+                except ValueError as error:
+                    # The editor stays open and no draft state has changed.
+                    st.session_state.pop("criterion_notice", None)
+                    with notice.container():
+                        st.error(str(error))
             elif checked != rules[index]:
                 rules[index] = checked
                 commit_draft(st, draft, rules, index)

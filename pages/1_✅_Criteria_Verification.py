@@ -239,7 +239,7 @@ if dialog is not None:
     @st.dialog(titles[dialog], width="medium", on_dismiss=lambda: dismiss_editor(st))
     def edit_dialog():
         if dialog in {"add", "edit", "remove"}:
-            rule_editor(st, draft, dataset)
+            rule_editor(st, draft, dataset, store)
         elif dialog == "delete":
             delete_suite_editor(st, store)
         elif dialog == "new":

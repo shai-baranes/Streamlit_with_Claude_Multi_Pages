@@ -1745,6 +1745,66 @@ def test_empty_suite_lifecycle_and_deletion_password(tmp_path, monkeypatch):
     assert not SuiteStore().list()
 
 
+def test_add_to_named_suite_persists_without_saving_other_draft_edits(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    store = SuiteStore()
+    original = store.save("Shared", STARTER.criteria)
+    source = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "selectbox", "Suite").select(original.id).run()
+
+    widget(app, "button", "Edit selected criterion").click().run()
+    widget(app, "text_input", "Criterion name").set_value("Draft rename")
+    widget(app, "button", "Apply changes").click().run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "text_input", "Criterion name").set_value("New check")
+    widget(app, "button", "Add to suite").click().run()
+    assert not app.exception
+    saved, = store.list()
+    assert saved.revision == original.revision + 1
+    assert saved.criteria[:-1] == original.criteria
+    assert saved.criteria[-1].name == "New check"
+    assert app.dataframe[0].value["Criterion"].tolist()[0] == "Draft rename"
+
+    other = AppTest.from_file(str(PAGE))
+    other.session_state["dataset"] = source
+    other.run()
+    widget(other, "selectbox", "Suite").select(original.id).run()
+    assert other.dataframe[0].value["Criterion"].tolist() == [rule.name for rule in saved.criteria]
+    widget(app, "button", "Save suite").click().run()
+    widget(app, "button", "Save changes").click().run()
+    revised, = store.list()
+    assert revised.revision == saved.revision + 1
+    assert revised.criteria[0].name == "Draft rename"
+    assert revised.criteria[-1].name == "New check"
+
+
+def test_add_to_named_suite_handles_write_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    store = SuiteStore()
+    original = store.save("Shared", STARTER.criteria)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app.run()
+    widget(app, "selectbox", "Suite").select(original.id).run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "text_input", "Criterion name").set_value("New check")
+
+    def reject(*args, **kwargs):
+        raise SuiteError("This suite changed. Reload the saved suite before updating it.")
+
+    with monkeypatch.context() as m:
+        m.setattr(SuiteStore, "save", reject)
+        widget(app, "button", "Add to suite").click().run()
+        assert any("This suite changed" in error.value for error in app.error)
+        assert widget(app, "text_input", "Criterion name").value == "New check"
+        assert store.list() == [original]
+    widget(app, "button", "Add to suite").click().run()
+    assert store.list()[0].criteria[-1].name == "New check"
+
+
 def test_saved_deletion_tracks_origin_and_preserves_other_session(tmp_path, monkeypatch):
     monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
     password = tmp_path / "criteria_password.txt"
@@ -1782,6 +1842,11 @@ def test_saved_deletion_tracks_origin_and_preserves_other_session(tmp_path, monk
     click("Confirm removal")
     click("Add criterion")
     click("Add to suite")
+    # Only the addition is published; the prior removal remains a draft.
+    latest, = store.list()
+    assert latest.revision == updated.revision + 1
+    assert latest.criteria[:-1] == updated.criteria
+    updated = latest
     click("Save suite")
     assert widget(app, "text_input", "Deletion password")
     click("Cancel")

@@ -452,7 +452,10 @@ between reads and operations. A single pandas operation can finish before the
 next check. Calculations run on demand and are private to the active session.
 
 Use **New suite** to start with no criteria, **Save as new suite** to share a
-copy, and **Save suite** to publish a new revision. Saved suites may contain
+copy, and **Save suite** to publish a new revision. On an existing named shared
+suite, **Add to suite** immediately saves just the new criterion as a new revision.
+Any other draft edits or removals remain unsaved until **Save suite**. New or
+built-in suites still require a named save. Saved suites may contain
 zero to 50 criteria. Enable at least one criterion before running verification.
 Use **Delete suite** to remove a saved suite for everyone on the server.
 The built-in **Timing and power** suite is always available.
