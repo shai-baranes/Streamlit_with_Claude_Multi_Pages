@@ -23,9 +23,12 @@ EXAMPLES = {
     "range": "Check every reading against inclusive limits. Optionally require a reading within a narrower range.",
     "allowed": "Allow OFF, ON, and FAULT while requiring OFF and ON to appear at least once.",
     "allowed_combinations": "Check that component versions or other values coexist in an approved combination.",
+    "expected_sequence": "For example, check Power_1 changing to ON, then Mode changing to 2 or 3. Any complete alternative passes.",
 }
 FIELD_PAIRS = {"target": "tolerance", "before": "after", "lower": "upper",
                "expected_lower": "expected_upper"}
+# Keep the legacy timed transition evaluator available for existing suites.
+ADD_TEMPLATES = tuple(kind for kind in RULES if kind != "transitions")
 
 
 def open_rule(st, index=None):
@@ -35,7 +38,7 @@ def open_rule(st, index=None):
     st.session_state["confirm_remove"] = False
     st.session_state["initialized_templates"] = set()
     if index is None:
-        st.set_widget_value("criterion_template", next(iter(RULES)))
+        st.set_widget_value("criterion_template", ADD_TEMPLATES[0])
 
 
 def initialize_rule_fields(st, rule, prefix):
@@ -47,6 +50,9 @@ def initialize_rule_fields(st, rule, prefix):
         value = rule.options.get(field.key, field.default)
         if field.kind == "combinations":
             initialize_combination_table(st, rule.options["columns"], value)
+            continue
+        if field.kind == "sequences":
+            initialize_sequence_editor(st, prefix, value)
             continue
         if field.kind == "column":
             value = value or None
@@ -97,6 +103,8 @@ def edit_parameters(st, kind, prefix, dataset):
         return edit_custom_parameters(st, fields, prefix, dataset)
     if kind == "allowed_combinations":
         return edit_combinations(st, fields, prefix, dataset)
+    if kind == "expected_sequence":
+        return edit_sequences(st, prefix, dataset)
     for key, field in fields.items():
         if key in options:
             continue
@@ -133,6 +141,142 @@ def edit_parameters(st, kind, prefix, dataset):
         else:
             options[key] = edit_parameter(st, field, prefix, dataset.available, report_time)
     return options
+
+
+def new_sequence_step(st, prefix, column="", values=()):
+    key = f"{prefix}step_{uuid4().hex}"
+    st.set_widget_value(key + "_column", column or None)
+    st.set_widget_value(key + "_values", list(values))
+    return key
+
+
+def clear_sequence_step(st, key):
+    # PersistentUI retains values when a template is hidden. Explicitly release
+    # deleted steps so their private widget values do not accumulate in a session.
+    for suffix in ("_column", "_values"):
+        name = key + suffix
+        st.session_state.pop(name, None)
+        streamlit.session_state.pop(f"value:{st.scope}:{name}", None)
+
+
+def clear_sequence_editor(st):
+    for steps in st.session_state.pop("sequence_editor", []):
+        for key in steps:
+            clear_sequence_step(st, key)
+    st.session_state.pop("sequence_suggestions", None)
+
+
+def initialize_sequence_editor(st, prefix, sequences):
+    clear_sequence_editor(st)
+    if not sequences:
+        st.session_state["sequence_editor"] = [[new_sequence_step(st, prefix)]]
+        return
+    st.session_state["sequence_editor"] = [
+        [new_sequence_step(st, prefix, column, values) for column, values in steps]
+        for steps in sequences
+    ]
+
+
+def move_sequence_item(st, items, index, offset):
+    other = index + offset
+    items[index], items[other] = items[other], items[index]
+    st.rerun()
+
+
+def edit_sequence_values(st, dataset, key, column, cache):
+    draft = st.session_state[key]
+    values = draft.splitlines() if isinstance(draft, str) else draft
+    values = [value.strip() for value in values if value.strip()]
+    suggestions = None
+    if column in dataset.available:
+        try:
+            if column not in cache:
+                cache[column] = cached_channel_states(st, dataset, column)
+            suggestions = cache[column]
+        except (ValueError, OSError):
+            st.caption("CSV suggestions are unavailable. Enter values manually.")
+    # Preserve quoted multiline CSV states if their column is unavailable.
+    # A line-separated text area would split a saved state into separate values.
+    if suggestions is None and not any("\n" in value or "\r" in value for value in values):
+        if not isinstance(draft, str):
+            st.set_widget_value(key, "\n".join(values))
+        entered = st.text_area("Expected values", key=key, height=80, placeholder="One value per line")
+        return tuple(line.strip() for line in entered.splitlines() if line.strip())
+
+    # Include the draft values so saved or custom entries remain editable when
+    # a selected column changes or a value is absent from the current CSV.
+    selected = list(dict.fromkeys(values))
+    if draft != selected:
+        st.set_widget_value(key, selected)
+    choices = list(dict.fromkeys([*(suggestions.values if suggestions is not None else ()), *selected]))
+    entered = st.multiselect("Expected values", choices, key=key, accept_new_options=True,
+                             placeholder="Select or type values", help="Type a custom value and press Enter to add it.")
+    if suggestions is not None and suggestions.limited:
+        st.caption("Some CSV values are omitted from suggestions. You can still enter them manually.")
+    return tuple(value.strip() for value in entered if value.strip())
+
+
+def edit_sequences(st, prefix, dataset):
+    available = dataset.available
+    groups = st.session_state["sequence_editor"]
+    version, cache = st.session_state.get("sequence_suggestions", (None, {}))
+    if version != dataset.version:
+        cache = {}
+        st.session_state["sequence_suggestions"] = dataset.version, cache
+    # Retain active columns for the duration of this dialog. The general state
+    # cache is bounded to 16 columns and could otherwise rescan long sequences.
+    active_columns = {st.session_state[key + "_column"] for steps in groups for key in steps}
+    for column in cache.keys() - active_columns:
+        del cache[column]
+    sequences = []
+    st.caption("Each step requires a change to one of its expected values on a later data row. "
+               "Select text values or enter values manually.")
+    for sequence_index, steps in enumerate(groups):
+        number = sequence_index + 1
+        if sequence_index:
+            st.markdown("**OR**")
+        with st.container(border=True):
+            st.markdown(f"**Sequence {number}**")
+            if len(groups) > 1:
+                with st.container(horizontal=True):
+                    if st.button("Move sequence up", key=f"{prefix}{number}_up", disabled=sequence_index == 0):
+                        move_sequence_item(st, groups, sequence_index, -1)
+                    if st.button("Move sequence down", key=f"{prefix}{number}_down",
+                                 disabled=number == len(groups)):
+                        move_sequence_item(st, groups, sequence_index, 1)
+                    if st.button("Remove sequence", key=f"{prefix}{number}_remove"):
+                        for key in groups.pop(sequence_index):
+                            clear_sequence_step(st, key)
+                        st.rerun()
+            sequence = []
+            for step_index, key in enumerate(steps):
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.markdown(f"**Step {step_index + 1}**")
+                    if st.button("Move up", key=key + "_up", disabled=step_index == 0):
+                        move_sequence_item(st, steps, step_index, -1)
+                    if st.button("Move down", key=key + "_down", disabled=step_index + 1 == len(steps)):
+                        move_sequence_item(st, steps, step_index, 1)
+                    if st.button("Remove step", key=key + "_remove", disabled=len(steps) == 1):
+                        clear_sequence_step(st, steps.pop(step_index))
+                        st.rerun()
+                selected = st.session_state[key + "_column"]
+                choices = list(dict.fromkeys([*available, *([selected] if selected else [])]))
+                left, right = st.columns(2)
+                with left:
+                    column = st.selectbox("Column", choices, index=None, key=key + "_column",
+                                          format_func=lambda name: name if name in available
+                                          else f"{name} (missing in this CSV)")
+                with right:
+                    values = edit_sequence_values(st, dataset, key + "_values", column, cache)
+                sequence.append((column or "", values))
+            if st.button("Add step", key=f"{prefix}{number}_add"):
+                steps.append(new_sequence_step(st, prefix))
+                st.rerun()
+            sequences.append(tuple(sequence))
+    if st.button("Add alternative sequence", key=prefix + "add_sequence"):
+        groups.append([new_sequence_step(st, prefix)])
+        st.rerun()
+    return {"sequences": tuple(sequences)}
 
 
 def initialize_combination_table(st, columns, rows):
@@ -523,6 +667,7 @@ def dismiss_editor(st):
     st.session_state.pop("preparation_preview", None)
     st.session_state.pop("combination_table", None)
     st.session_state.pop("combination_discovery", None)
+    clear_sequence_editor(st)
     clear_deletion_prompt(st)
 
 
@@ -624,7 +769,7 @@ def rule_editor(st, draft, dataset, store):
                 st.caption("Save as a named suite to persist criteria in this draft.")
             else:
                 st.caption("Adding saves the new criterion to the shared suite immediately. Other draft changes stay unsaved.")
-            kind = st.selectbox("Criterion template", list(RULES), format_func=lambda key: RULES[key].label,
+            kind = st.selectbox("Criterion template", ADD_TEMPLATES, format_func=lambda key: RULES[key].label,
                                 key="criterion_template")
         else:
             kind = rules[index].kind
@@ -638,9 +783,12 @@ def rule_editor(st, draft, dataset, store):
         initialized = st.session_state["initialized_templates"]
         if kind not in initialized:
             # Inactive template widgets may be discarded between dialog reruns.
-            initialize_rule_fields(st, default_criterion(kind) if adding else rules[index], prefix)
+            initialize_rule_fields(st, replace(default_criterion(kind), name="") if adding else rules[index], prefix)
             initialized.add(kind)
         name = st.text_input("Criterion name", key=prefix + "name", max_chars=120)
+        # A name is required to save, but users can preview or test settings
+        # before choosing one.
+        preview_name = name if name.strip() else RULES[kind].label
         options = edit_parameters(st, kind, prefix, dataset)
         enabled = st.checkbox("Enabled for verification", key=prefix + "enabled")
         preview_slot = st.empty() if kind != "custom" else None
@@ -659,7 +807,7 @@ def rule_editor(st, draft, dataset, store):
 
         if test_requested:
             with notice.container():
-                preview_custom_criterion(st, dataset, Criterion(name, kind, options, enabled))
+                preview_custom_criterion(st, dataset, Criterion(preview_name, kind, options, enabled))
             return
         if kind == "custom" and not apply_requested:
             return
@@ -669,14 +817,17 @@ def rule_editor(st, draft, dataset, store):
                 cleaned = strip_debug_prints(options["preparation"])
                 removed_prints = cleaned != options["preparation"]
                 options["preparation"] = cleaned
-            checked = validate_criterion(Criterion(name, kind, options, enabled))
+            checked = validate_criterion(Criterion(preview_name, kind, options, enabled))
         except ValueError as error:
             checked = None
             error_message = str(error)
         else:
-            duplicate = any(i != index and rule.name.casefold() == checked.name.casefold()
-                            for i, rule in enumerate(rules))
-            error_message = "Criterion names must be unique within a suite." if duplicate else ""
+            if not name.strip():
+                error_message = "Enter a criterion name."
+            else:
+                duplicate = any(i != index and rule.name.casefold() == checked.name.casefold()
+                                for i, rule in enumerate(rules))
+                error_message = "Criterion names must be unique within a suite." if duplicate else ""
 
         if preview_slot is not None:
             with preview_slot.container():

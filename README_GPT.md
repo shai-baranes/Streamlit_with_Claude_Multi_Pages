@@ -117,17 +117,31 @@ The map skips invalid readings and leading (0, 0) positions. It shows up to
 The current marker and slider show elapsed seconds to three decimal places.
 Frame duration controls playback speed independently of recorded time.
 
-Set the zoom, marker size, frame duration, and
-sample visibility, then click **Export page as HTML** and **Download HTML**.
+Set the zoom, marker size and frame duration, then click **Export page as HTML** and **Download HTML**.
 The file opens at the first sample with those settings. Use **Play** and
 **Pause**, or drag **Seconds elapsed** to inspect a sample. Playback stops at the final
 sample. Click **Play** again to start over. Drag the map to pan, scroll over it
 to zoom, or use the arrow and plus/minus keys when the map is focused. Hover
-over the current marker or a visible sample to see its time and coordinates.
+over the current marker to see its time and coordinates.
 
-The offline map embeds Natural Earth 1:10m land polygons clipped to
-31.5–37.5°E and 29.5–36°N around the eastern Mediterranean route. Level 9
-fits the route to the browser viewport. [Natural Earth land data](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/)
+The live page starts with an embedded worldwide map showing land, sea,
+coastlines and country boundaries. Turn on **Use online map (OpenStreetMap)**
+when internet access is available to see roads and place names. Turn it off
+to return to the embedded map. Switching modes starts playback at the first
+sample and keeps the selected controls. The choice persists during page
+navigation in the same session and resets when a new projection is applied.
+All new manual and batch HTML exports include the worldwide offline map,
+regardless of the live map choice.
+
+The embedded map uses Natural Earth 1:110 million land (v4.1.0) and
+country boundaries (v5.1.0), rounded to 0.001° in the bundled asset.
+It provides approximate geographic context at close zoom. Small islands may
+be omitted, and borders follow Natural Earth's de facto convention. Level 9
+fits the route to the viewport. The offline display uses a local longitude
+scale and continuous longitudes across the international date line.
+[Natural Earth land data](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/)
+and [boundary data](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/110m-admin-0-boundary-lines/)
+are public domain. No additional dependency or map service is needed.
 
 ### Play and export a 3D flight simulation
 
@@ -174,12 +188,49 @@ Time comparisons use the CSV decimal readings. Status conditions trim spaces and
 ignore case.
 
 Select a row in the criteria table and click **Edit selected criterion**.
-Use **Add criterion** to open the template picker. **Apply changes** and
+Use **Add criterion** to open the template picker and enter a criterion name.
+The name is initially blank for a new criterion. **Apply changes** and
 **Add to suite** update the draft. **Cancel** discards the open edit.
 Use **Delete selected criterion** to remove a criterion from the draft.
-Built-in templates cover sampling intervals, ordered transitions, trigger and
-response checks, inclusive numeric ranges, allowed values, allowed combinations,
-and user-defined assertions.
+Available templates cover sampling intervals, trigger and response checks,
+inclusive numeric ranges, allowed values, allowed combinations, expected
+sequences, and user-defined assertions. Existing Ordered transitions criteria,
+including the built-in power startup check, can still be edited and run.
+
+### Expected sequence
+
+Choose **Expected sequence** to verify that signals change to specified values
+in the recorded CSV order. Each numbered step selects one column and one or
+more **Expected values**. For columns containing text states, select one or
+more distinct values from the original CSV, or type a custom value and press
+Enter. Suggestions include readings outside the applied projection, are
+subject to the configured preview limit, and may omit long values. Numeric
+columns use manual entry with one value per line. Use **Add step**, the move
+buttons, and **Remove step** to define the order. The same column can
+appear in multiple steps. Add another sequence with **Add alternative
+sequence**. Alternatives are joined by OR and can be reordered or removed.
+
+For example, define `Power_1 = ON → Mode in [2, 3] → Status = READY`,
+or `Power_1 = ON → Status = ACTIVE`. One complete occurrence of either
+sequence passes, even if other changes or a later incomplete attempt occur.
+Every successive step must occur on a later data row. A signal that is already
+at an expected value must change again to satisfy a step. Changing from 2 to 3
+counts as a new event when both are expected values. Numeric readings compare by
+exact decimal value and text states ignore case and surrounding whitespace.
+
+The first data row establishes the initial state. A blank reading interrupts
+transition detection for its column, and the next valid reading establishes a
+new baseline. Unrelated changes and repeated readings are allowed between
+steps. The criterion fails if all alternatives can be checked and none matches.
+If an alternative needs a missing column, other alternatives still run. When no
+alternative passes and at least one is unavailable, the result is **Cannot
+evaluate**. The live results and HTML report identify the matched sequence,
+matched steps and original data row numbers, or each alternative's progress,
+next unmet step and missing columns. Failed alternatives count as incomplete
+sequence violations when the criterion fails. Long sequences retain the first
+19 matched step examples and the latest matched step in the result summary.
+
+### Trigger and response
 
 In **Trigger and response**, choose a time column in seconds and two distinct
 signal columns. Channel 1 triggers when it reaches a value or state, crosses
@@ -215,6 +266,8 @@ channel readings and invalid or backward timestamps count as violations. The
 results and HTML report show trigger counts, successful delays, and failure
 evidence with source row numbers. For the sample CSV, **Power_1** reaching
 **ON** and **Power_2** reaching **ON** passes with a maximum delay of **200 ms**.
+
+### Numeric range and allowed values
 
 Range and allowed-value rules count blanks
 as violations. In **Numeric range**, set the **Allowed range** for all readings.

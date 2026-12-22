@@ -281,10 +281,20 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         first.slider[0].set_value(8)
         first.slider[1].set_value(23)
         first.slider[2].set_value(150)
-        first.toggle[0].set_value(True)
         first.run()
         assert not first.exception and not second.exception
         assert not reports
+        for app in (first, second):
+            spec = json.loads(app.get("plotly_chart")[0].proto.spec)
+            assert spec["data"][0]["type"] == "scatter"
+            assert len(spec["data"]) == 3
+            assert [w.label for w in app.toggle] == ["Use online map (OpenStreetMap)"]
+            assert spec["layout"]["images"][0]["source"].startswith("data:image/svg+xml;base64,")
+            assert "map" not in spec["layout"]
+        online = next(w for w in first.toggle if w.label.startswith("Use online map"))
+        online.set_value(True).run()
+        assert not first.exception
+        assert next(w for w in second.toggle if w.label.startswith("Use online map")).value is False
 
     for app in (first, second):
         app.button[0].click().run()
@@ -306,11 +316,21 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         assert [frame["data"][1]["text"][0] for frame in spec["frames"]] == labels
         assert len({frame["name"] for frame in spec["frames"]}) == len(labels)
         assert payload["coast"]["rings"] and "Natural Earth" in payload["coast"]["source"]
+        assert payload["coast"]["bounds"] == [-180, -90, 180, 90]
+        assert payload["coast"]["borders"]
+        assert "Use online map" not in report
+        assert "Show all route points" not in report
+        assert "showPoints" not in payload
+        assert len(spec["data"]) == 3
+        if app is first:
+            assert spec["layout"]["map"]["style"] == "open-street-map"
+        else:
+            assert spec["data"][0]["type"] == "scatter"
         payloads.append(payload)
 
-    keys = ("zoom", "markerSize", "frameDuration", "showPoints")
+    keys = ("zoom", "markerSize", "frameDuration")
     assert [tuple(payload[key] for key in keys) for payload in payloads] == [
-        (8, 23, 150, True), (9, 16, 350, False),
+        (8, 23, 150), (9, 16, 350),
     ]
     assert payloads[0]["route"] == [[0.01, 31, 34], [0.01, 32, 35], [0.03, 33, 36]]
     assert payloads[1]["route"] == [[0, 32, 35], *payloads[0]["route"]]

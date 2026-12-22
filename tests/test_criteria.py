@@ -572,6 +572,7 @@ def test_trigger_response_suggestions_and_custom_value(tmp_path, monkeypatch):
     widget(app, "selectbox", "Trigger channel").select("Power_1").run()
     assert widget(app, "selectbox", "Trigger value").value == "FAULT"
     assert checked == [(source.version, name) for name in ("Power_1", "Power_2", "Status", "Seconds")]
+    widget(app, "text_input", "Criterion name").set_value("Trigger and response")
     widget(app, "button", "Add to suite").click().run()
     widget(app, "button", "Save as new suite").click().run()
     widget(app, "text_input", "Shared suite name").set_value("Custom states")
@@ -642,6 +643,7 @@ def test_trigger_response_editor_and_shared_suite_round_trip(tmp_path, monkeypat
     assert any("5 ms exactly" in item.value for item in app.caption)
     widget(app, "toggle", "Allow tolerance").set_value(True).run()
     assert widget(app, "text_input", "Tolerance (± ms)").value == "0.5"
+    widget(app, "text_input", "Criterion name").set_value("Trigger and response")
     widget(app, "button", "Add to suite").click().run()
     widget(app, "button", "Run verification").click().run()
     assert app.dataframe[0].value["Result"].iloc[-1] == PASS
@@ -700,6 +702,7 @@ def test_expected_range_editor_add_save_and_edit(tmp_path, monkeypatch):
     widget(app, "text_input", "Expected minimum").set_value("80.5")
     widget(app, "text_input", "Expected maximum").set_value("90").run()
     assert any("At least one value must be between 80.5 and 90" in item.value for item in app.text)
+    widget(app, "text_input", "Criterion name").set_value("Numeric range")
     widget(app, "button", "Add to suite").click().run()
     widget(app, "button", "Run verification").click().run()
     assert app.dataframe[0].value["Result"].tolist()[-1] == PASS
@@ -772,7 +775,7 @@ def test_verification_page_draft_save_and_private_results(tmp_path, monkeypatch)
     widget(app, "selectbox", "Criterion template").select("allowed").run()
     widget(app, "selectbox", "State column").select("Seconds")
     allowed = "Allowed values, one per line"
-    assert widget(app, "text_input", "Criterion name").value == "Allowed values"
+    assert widget(app, "text_input", "Criterion name").value == ""
     assert widget(app, "text_area", allowed).value == "OFF\nON"
     widget(app, "text_area", allowed).set_value("0\n1\n2\n3").run()
     widget(app, "multiselect", "Expected values").set_value(["1", "3"]).run()
@@ -780,6 +783,7 @@ def test_verification_page_draft_save_and_private_results(tmp_path, monkeypatch)
     assert widget(app, "multiselect", "Expected values").value == ["1"]
     widget(app, "multiselect", "Expected values").set_value(["1", "4"]).run()
     assert any("Each expected value must appear" in item.value and "'4'" in item.value for item in app.text)
+    widget(app, "text_input", "Criterion name").set_value("Allowed values")
     widget(app, "button", "Add to suite").click().run()
     assert app.dataframe[0].value["Criterion"].tolist() == ["100 Hz sampling", "Power-on sequence", "Allowed values"]
     widget(app, "button", "Save as new suite").click().run()
@@ -811,11 +815,20 @@ def test_add_template_preview_and_confirm_removal(tmp_path, monkeypatch):
     app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
     app.run()
     widget(app, "button", "Add criterion").click().run()
-    widget(app, "selectbox", "Criterion template").select("transitions").run()
-    assert any("Power_1 → Power_2 → Power_3 → Power_4" in item.value for item in app.text)
+    assert "Ordered transitions" not in widget(app, "selectbox", "Criterion template").options
+    assert widget(app, "text_input", "Criterion name").value == ""
+    widget(app, "text_input", "Criterion name").set_value("Sampling draft").run()
+    widget(app, "selectbox", "Criterion template").select("range").run()
+    assert widget(app, "text_input", "Criterion name").value == ""
+    widget(app, "selectbox", "Criterion template").select("sampling").run()
+    assert widget(app, "text_input", "Criterion name").value == "Sampling draft"
     widget(app, "selectbox", "Criterion template").select("range").run()
     widget(app, "selectbox", "Numeric column").select("Seconds").run()
     assert any("between 0 and 100" in item.value for item in app.text)
+    widget(app, "button", "Add to suite").click().run()
+    assert any("Enter a criterion name" in item.value for item in app.error)
+    assert app.dataframe[0].value["Criterion"].tolist() == ["100 Hz sampling", "Power-on sequence"]
+    widget(app, "text_input", "Criterion name").set_value("Numeric range")
     widget(app, "button", "Add to suite").click().run()
     widget(app, "button", "Edit selected criterion").click().run()
     assert widget(app, "text_input", "Criterion name").value == "Numeric range"
@@ -827,6 +840,285 @@ def test_add_template_preview_and_confirm_removal(tmp_path, monkeypatch):
     assert all(item.label != "Deletion password" for item in app.text_input)
     widget(app, "button", "Confirm removal").click().run()
     assert app.dataframe[0].value["Criterion"].tolist() == ["100 Hz sampling", "Power-on sequence"]
+    # The built-in legacy criterion remains editable even though the template is hidden.
+    scope = "legacy:" + PAGE.stem + ":"
+    app.session_state[scope + "criteria_selection"] = 1
+    app.session_state[scope + "criteria_table_revision"] += 1
+    app.run()
+    widget(app, "button", "Edit selected criterion").click().run()
+    assert widget(app, "text_input", "Criterion name").value == "Power-on sequence"
+    assert any("Power_1 → Power_2 → Power_3 → Power_4" in item.value for item in app.text)
+    assert not app.exception
+
+
+def expected_sequence_rule(*sequences):
+    return Criterion("Expected order", "expected_sequence", {"sequences": sequences})
+
+
+@pytest.mark.parametrize("chunk_rows", [1, 2, 100])
+def test_expected_sequence_changes_lists_and_repeated_columns(tmp_path, chunk_rows):
+    active = dataset(tmp_path, "Power,Mode,Status\n"
+                     "OFF,1,IDLE\nON,1.0,IDLE\non,2,IDLE\nON,3,READY\n"
+                     "OFF,3,ACTIVE\nON,3, ready \nOFF,3,IDLE\n", ["Power"])
+    rule = expected_sequence_rule((("Power", ("ON",)), ("Mode", ("2", "3")),
+                                   ("Mode", ("2", "3")), ("Status", ("READY",))))
+    suite = Suite("sequence", 1, "Sequence", (rule,))
+    run = verify(active, suite, chunk_rows=chunk_rows)
+    result, = run.results
+    assert result.status == PASS and result.violations == 0
+    assert "Sequence 1 matched (4/4 steps)" in result.observed
+    assert all(f"(row {row})" in result.observed for row in (2, 3, 4, 6))
+    assert "Step 4: Status=' ready ' (row 6)" in result.observed
+    assert "Mode in ['2', '3']" in result.expected
+    html = render_report(run)
+    assert "Sequence 1 matched (4/4 steps)" in html and "(row 6)" in html
+
+
+@pytest.mark.parametrize(("readings", "matched", "status"), [
+    ("OFF,ON\nON,ON\nON,ON\n", 1, FAIL),  # Earlier state persists.
+    ("OFF,OFF\nON,ON\nON,ON\n", 1, FAIL),  # Same row cannot satisfy successive steps.
+    ("OFF,OFF\nOFF,ON\nON,ON\n", 1, FAIL),  # Reverse order only.
+    ("ON,OFF\nON,ON\n", 0, FAIL),  # Initial row is only a baseline.
+    ("OFF,OFF\nON,OFF\nON,\nON,ON\n", 1, FAIL),  # No inferred edge across a gap.
+    ("OFF,OFF\nON,OFF\nON,\nON,OFF\nON,ON\n", 2, PASS),
+    ("OFF,OFF\nOFF,ON\nON,ON\nON,OFF\nON,ON\n", 2, PASS),
+    ("", 0, FAIL),
+])
+def test_expected_sequence_order_baseline_and_gaps(tmp_path, readings, matched, status):
+    active = dataset(tmp_path, "A,B\n" + readings, ["A"])
+    rule = expected_sequence_rule((("A", ("ON",)), ("B", ("ON",))))
+    suite = Suite("sequence", 1, "Sequence", (rule,))
+    for chunk_rows in (1, 2, 100):
+        result, = verify(active, suite, chunk_rows=chunk_rows).results
+        assert result.status == status
+        assert f"matched {matched}/2 steps" in result.observed or f"matched ({matched}/2 steps)" in result.observed
+        if status == FAIL:
+            assert result.violations == 1
+            assert result.evidence[0]["Issue"] == "Incomplete sequence"
+
+
+def test_expected_sequence_numeric_equality_and_actual_list_changes(tmp_path):
+    active = dataset(tmp_path, "Mode\n2\n2.0\n3\n3e0\n2\n", ["Mode"])
+    rule = expected_sequence_rule((("Mode", ("2", "3")), ("Mode", ("2.00", "3"))))
+    result, = verify(active, Suite("sequence", 1, "Sequence", (rule,)), chunk_rows=1).results
+    assert result.status == PASS
+    assert "Mode='3' (row 3)" in result.observed and "Mode='2' (row 5)" in result.observed
+
+
+def test_expected_sequence_or_projection_and_missing_columns(tmp_path, monkeypatch):
+    active = dataset(tmp_path, "A,B,Unused\nOFF,OFF,OFF\nON,OFF,OFF\nON,ON,ON\n", ["A"])
+    projected = []
+    original = criteria._verification_chunks
+
+    def recording_chunks(dataset, header, columns, chunk_rows):
+        projected.append(tuple(columns))
+        return original(dataset, header, columns, chunk_rows)
+
+    monkeypatch.setattr(criteria, "_verification_chunks", recording_chunks)
+    blocked = (("Missing", ("ON",)), ("Unused", ("ON",)))
+    passing = (("A", ("ON",)), ("B", ("ON",)))
+    failing = (("B", ("ON",)), ("A", ("ON",)))
+    for sequences, status in [((blocked, passing), PASS), ((blocked, failing), BLOCKED),
+                              ((failing, failing), FAIL), ((blocked,), BLOCKED)]:
+        rule = expected_sequence_rule(*sequences)
+        result, = verify(active, Suite("sequence", 1, "Sequence", (rule,))).results
+        assert result.status == status
+        if blocked in sequences:
+            assert "Sequence 1: Missing columns · Missing" in result.observed
+        if status == PASS:
+            assert "Sequence 2 matched" in result.observed
+        if status == BLOCKED and failing in sequences:
+            assert "Sequence 2: matched 1/2 steps" in result.observed
+    assert projected == [("A", "B")] * 3
+
+
+def test_expected_sequence_first_completed_alternative_is_deterministic(tmp_path):
+    active = dataset(tmp_path, "A,B\nOFF,OFF\nON,OFF\nON,ON\nOFF,ON\n", ["A"])
+    rule = expected_sequence_rule((("A", ("ON",)), ("A", ("OFF",))), (("B", ("ON",)),))
+    suite = Suite("sequence", 1, "Sequence", (rule,))
+    results = [verify(active, suite, chunk_rows=size).results[0] for size in (1, 2, 100)]
+    assert results[0] == results[1] == results[2]
+    assert "Sequence 2 matched" in results[0].observed
+
+
+def test_expected_sequence_long_match_evidence_and_html_escaping(tmp_path):
+    count = criteria.EVIDENCE_LIMIT + 5
+    active = dataset(tmp_path, "State\nBASE\n" + "\n".join(f"<{i}>" for i in range(count)) + "\n", ["State"])
+    rule = expected_sequence_rule(tuple(("State", (f"<{i}>",)) for i in range(count)))
+    run = verify(active, Suite("sequence", 1, "Sequence", (rule,)), chunk_rows=3)
+    result, = run.results
+    assert result.status == PASS
+    assert result.observed.count("(row ") == criteria.EVIDENCE_LIMIT
+    assert "5 omitted" in result.observed and f"(row {count + 1})" in result.observed
+    report = render_report(run)
+    assert "&lt;0&gt;" in report and "<0>" not in report
+
+
+@pytest.mark.parametrize("sequences", [(), ((),), ((("", ("ON",)),),),
+                                        ((("A", ()),),), ((("A", (" ",)),),),
+                                        ((("A", "ON"),),)])
+def test_expected_sequence_rejects_incomplete_definitions(sequences):
+    with pytest.raises(ValueError):
+        criteria.validate_criterion(expected_sequence_rule(*sequences))
+
+
+def test_expected_sequence_editor_and_shared_suite(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, "A,B\nOFF,0\nON,0\nON,2\n", ["A"])
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("expected_sequence").run()
+    assert not app.exception
+    widget(app, "selectbox", "Column").select("B")
+    widget(app, "text_area", "Expected values").set_value("2\n3").run()
+    widget(app, "button", "Add step").click().run()
+
+    def columns():
+        return [item for item in app.selectbox if item.label == "Column"]
+
+    def values():
+        fields = {item.key: item for item in [*app.text_area, *app.multiselect]
+                  if item.label == "Expected values"}
+        return [fields[item.key.removesuffix("_column") + "_values"] for item in columns()]
+
+    columns()[1].select("A").run()
+    assert values()[1].options == ["OFF", "ON"]
+    values()[1].set_value(["ON", "OFF"]).run()
+    [button for button in app.button if button.label == "Move up"][1].click().run()
+    assert [item.value for item in columns()] == ["A", "B"]
+    assert [item.value for item in values()] == [["ON", "OFF"], "2\n3"]
+    widget(app, "button", "Add alternative sequence").click().run()
+    columns()[2].select("B")
+    values()[2].set_value("99").run()
+    [button for button in app.button if button.label == "Move sequence up"][1].click().run()
+    assert [item.value for item in columns()] == ["B", "A", "B"]
+    [button for button in app.button if button.label == "Move sequence down"][0].click().run()
+    widget(app, "selectbox", "Criterion template").select("allowed").run()
+    widget(app, "selectbox", "Criterion template").select("expected_sequence").run()
+    assert [item.value for item in columns()] == ["A", "B", "B"]
+    assert [item.value for item in values()] == [["ON", "OFF"], "2\n3", "99"]
+    assert widget(app, "text_input", "Criterion name").value == ""
+    widget(app, "text_input", "Criterion name").set_value("Expected sequence")
+    widget(app, "button", "Add to suite").click().run()
+    widget(app, "button", "Run verification").click().run()
+    assert app.dataframe[0].value["Result"].tolist()[-1] == PASS
+    widget(app, "button", "Save as new suite").click().run()
+    widget(app, "text_input", "Shared suite name").set_value("Sequence checks")
+    widget(app, "button", "Save new suite").click().run()
+    saved, = SuiteStore().list()
+    assert saved.criteria[-1].options["sequences"] == ((("A", ("ON", "OFF")), ("B", ("2", "3"))),
+                                                       (("B", ("99",)),))
+    other = AppTest.from_file(str(PAGE))
+    other.session_state["dataset"] = dataset(tmp_path, "A\nOFF\nON\n", ["A"], name="subset.csv")
+    other.run()
+    widget(other, "selectbox", "Suite").select(saved.id).run()
+    scope = "legacy:" + PAGE.stem + ":"
+    other.session_state[scope + "criteria_selection"] = 2
+    other.session_state[scope + "criteria_table_revision"] += 1
+    other.run()
+    widget(other, "button", "Edit selected criterion").click().run()
+    saved_columns = [item for item in other.selectbox if item.label == "Column"]
+    assert [item.value for item in saved_columns] == ["A", "B", "B"]
+    assert "B (missing in this CSV)" in saved_columns[-1].options
+    [button for button in other.button if button.label == "Remove step"][1].click().run()
+    [button for button in other.button if button.label == "Remove sequence"][1].click().run()
+    assert len([item for item in other.selectbox if item.label == "Column"]) == 1
+    widget(other, "button", "Cancel").click().run()
+    widget(other, "button", "Edit selected criterion").click().run()
+    assert len([item for item in other.selectbox if item.label == "Column"]) == 3
+    assert widget(other, "multiselect", "Expected values").value == ["ON", "OFF"]
+    assert not app.exception and not other.exception
+
+
+def test_expected_sequence_value_suggestions_from_full_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    monkeypatch.setattr(criteria, "MAX_PREVIEW", 3)
+    source = dataset(tmp_path, "Seconds,State,Mixed,Number\n0,OFF,1,0\n1, ON ,FAULT,1\n"
+                     "2,on,2,2\n3,READY,GO,3\n", ["Seconds"], (0, 0))
+    scanned = []
+    original = criteria_editor.channel_state_suggestions
+
+    def record(active, column):
+        scanned.append((active.version, column))
+        return original(active, column)
+
+    monkeypatch.setattr(criteria_editor, "channel_state_suggestions", record)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("expected_sequence").run()
+    assert scanned == []
+    widget(app, "selectbox", "Column").select("State").run()
+    field = widget(app, "multiselect", "Expected values")
+    assert field.options == ["OFF", "ON", "READY"]
+    field.set_value(["ON", "READY", "FUTURE"]).run()
+    assert widget(app, "multiselect", "Expected values").value == ["ON", "READY", "FUTURE"]
+    widget(app, "selectbox", "Column").select("Number").run()
+    field = widget(app, "text_area", "Expected values")
+    assert field.value == "ON\nREADY\nFUTURE"
+    field.set_value("2\n3").run()
+    widget(app, "selectbox", "Column").select("Mixed").run()
+    field = widget(app, "multiselect", "Expected values")
+    assert field.options == ["1", "FAULT", "2", "3"] and field.value == ["2", "3"]
+    assert any("Some CSV values are omitted" in caption.value for caption in app.caption)
+    field.set_value(["FAULT", "GO"]).run()
+    widget(app, "button", "Add step").click().run()
+    columns = [item for item in app.selectbox if item.label == "Column"]
+    columns[1].select("Mixed").run()
+    fields = [item for item in app.multiselect if item.label == "Expected values"]
+    assert fields[0].value == ["FAULT", "GO"] and fields[1].options == ["1", "FAULT", "2"]
+    fields[1].set_value(["GO"]).run()
+    assert scanned == [(source.version, column) for column in ("State", "Number", "Mixed")]
+    assert not app.exception
+
+
+def test_expected_sequence_saved_multiline_state_survives_missing_column(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    source = dataset(tmp_path, 'State\nIDLE\n"READY\nACTIVE"\n', ["State"])
+    rule = expected_sequence_rule((("State", ("READY\nACTIVE",)),))
+    saved = SuiteStore().save("Quoted states", (rule,))
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "selectbox", "Suite").select(saved.id).run()
+    widget(app, "button", "Edit selected criterion").click().run()
+    field = widget(app, "multiselect", "Expected values")
+    assert field.options == ["IDLE", "READY\nACTIVE"] and field.value == ["READY\nACTIVE"]
+    app.session_state["dataset"] = dataset(tmp_path, "Number\n1\n", ["Number"], name="replacement.csv")
+    app.run()
+    assert widget(app, "multiselect", "Expected values").value == ["READY\nACTIVE"]
+    widget(app, "button", "Apply changes").click().run()
+    assert SuiteStore().list()[0].criteria == (rule,)
+    assert not app.exception
+
+
+def test_expected_sequence_active_suggestions_avoid_rescans_on_rerun(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    columns = [f"State_{index}" for index in range(17)]
+    source = dataset(tmp_path, ",".join(columns) + "\n" + ",".join(["OFF"] * len(columns))
+                     + "\n" + ",".join(["ON"] * len(columns)) + "\n", [columns[0]])
+    rule = expected_sequence_rule(tuple((column, ("ON",)) for column in columns))
+    saved = SuiteStore().save("Many states", (rule,))
+    scanned = []
+    original = criteria_editor.channel_state_suggestions
+
+    def record(active, column):
+        scanned.append(column)
+        return original(active, column)
+
+    monkeypatch.setattr(criteria_editor, "channel_state_suggestions", record)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = source
+    app.run()
+    widget(app, "selectbox", "Suite").select(saved.id).run()
+    assert scanned == []
+    widget(app, "button", "Edit selected criterion").click().run()
+    assert scanned == columns
+    widget(app, "multiselect", "Expected values").set_value(["ON", "OFF"]).run()
+    assert scanned == columns
     assert not app.exception
 
 
@@ -1006,6 +1298,7 @@ def test_allowed_combinations_editor_and_shared_suite(tmp_path, monkeypatch):
     widget(app, "selectbox", "Criterion template").select("allowed_combinations").run()
     assert app.session_state[table_key]["rows"] == expected
     widget(app, "checkbox", switching).check().run()
+    widget(app, "text_input", "Criterion name").set_value("Allowed combinations")
     widget(app, "button", "Add to suite").click().run()
     widget(app, "button", "Run verification").click().run()
     assert app.dataframe[0].value["Result"].tolist()[-1] == PASS
@@ -1080,6 +1373,7 @@ def test_adding_combinations_removes_only_empty_rows(tmp_path, monkeypatch):
     assert app.session_state[table_key]["rows"] == (
         ("custom", "1.0", "v1"), ("partial", "2.0", "v2"), ("01", "2.10", "v3"),
     )
+    widget(app, "text_input", "Criterion name").set_value("Allowed combinations")
     widget(app, "button", "Add to suite").click().run()
     assert "Allowed combinations" in app.dataframe[0].value["Criterion"].tolist()
     assert not app.error and not app.exception
@@ -1581,6 +1875,7 @@ def test_custom_editor_runs_preparation_before_assertion_and_keeps_it_private(tm
     assert any("Boolean expression, line 1" in item.value for item in app.text)
     assert any(item.value.startswith("Private debug ['ON', 'OFF']") for item in app.code)
     widget(app, "text_area", "Boolean expression").set_value("len(states) == 2")
+    widget(app, "text_input", "Criterion name").set_value("User-defined")
     widget(app, "button", "Add to suite").click().run()
     assert any("Debug print()" in item.proto.body for item in app.get("toast"))
     widget(app, "button", "Save as new suite").click().run()
@@ -1626,6 +1921,7 @@ def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
     assert scans == [1] and any(item.value == "Only 1 rows match. Found ['OFF', 'ON']." for item in app.text)
     assert any(item.value == "ON rows: 1" for item in app.code)
     assert not app.download_button
+    widget(app, "text_input", "Criterion name").set_value("User-defined")
     widget(app, "button", "Add to suite").click().run()
     widget(app, "button", "Save as new suite").click().run()
     widget(app, "text_input", "Shared suite name").set_value("Custom checks")
@@ -1684,6 +1980,7 @@ def test_empty_suite_lifecycle_and_deletion_password(tmp_path, monkeypatch):
     assert saved.criteria == ()
 
     click("Add criterion")
+    widget(app, "text_input", "Criterion name").set_value("Sampling interval")
     click("Add to suite")
     click("Save suite")
     assert all(item.label != "Deletion password" for item in app.text_input)
@@ -1841,6 +2138,7 @@ def test_saved_deletion_tracks_origin_and_preserves_other_session(tmp_path, monk
     widget(app, "text_input", "Deletion password").set_value("test-secret")
     click("Confirm removal")
     click("Add criterion")
+    widget(app, "text_input", "Criterion name").set_value("Sampling interval")
     click("Add to suite")
     # Only the addition is published; the prior removal remains a draft.
     latest, = store.list()

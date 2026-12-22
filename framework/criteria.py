@@ -1,7 +1,7 @@
 """Bounded, source-order verification of a retained CSV."""
 from collections import deque
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from operator import eq, gt, lt
@@ -67,7 +67,7 @@ class Parameter:
     key: str
     label: str
     kind: str
-    default: str | bool | tuple[str, ...] | tuple[tuple[str, ...], ...] | None
+    default: str | bool | tuple | None
     default_if_missing: bool = False
 
 
@@ -790,6 +790,136 @@ class AllowedCombinations(Evaluator):
         return self.result(observed, blocked=rows == 0 and not self.settings["require_match"])
 
 
+def sequence_value(raw):
+    if not isinstance(raw, str) or not (text := raw.strip()):
+        return None
+    number = decimal_value(text)
+    return number if number is not None else text.casefold()
+
+
+def sequence_step_text(step):
+    column, values = step
+    if len(values) == 1:
+        return f"{column} = {values[0]!r}"
+    return f"{column} in [{', '.join(map(repr, values))}]"
+
+
+@dataclass
+class SequenceProgress:
+    steps: tuple
+    accepted: tuple
+    matched: int = 0
+    missing: tuple[str, ...] = ()
+    readings: list[str] = field(default_factory=list)
+
+    def record(self, row, column, value):
+        self.matched += 1
+        reading = f"Step {self.matched}: {column}={display(value)!r} (row {row:,})"
+        # Preserve the beginning and latest match even for long definitions.
+        if len(self.readings) < EVIDENCE_LIMIT:
+            self.readings.append(reading)
+        else:
+            self.readings[-1] = reading
+
+    def evidence_text(self):
+        if self.matched > len(self.readings):
+            omitted = self.matched - len(self.readings)
+            return " → ".join([*self.readings[:-1], f"… {omitted} omitted …", self.readings[-1]])
+        return " → ".join(self.readings)
+
+
+class ExpectedSequence(Evaluator):
+    label = "Expected sequence"
+    parameters = (Parameter("sequences", "Expected sequences", "sequences", ()),)
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        self.sequences = [SequenceProgress(steps, tuple(frozenset(map(sequence_value, values))
+                                                         for _, values in steps))
+                          for steps in self.settings["sequences"]]
+        self.previous = {}
+        self.winner = None
+
+    @property
+    def columns(self):
+        # A missing column blocks only its alternative, so omit unusable branches.
+        return tuple(dict.fromkeys(column for sequence in self.sequences if not sequence.missing
+                                   for column, _ in sequence.steps))
+
+    def select_available(self, columns):
+        available = set(columns)
+        for sequence in self.sequences:
+            sequence.missing = tuple(dict.fromkeys(column for column, _ in sequence.steps
+                                                   if column not in available))
+
+    @property
+    def expected(self):
+        alternatives = " OR ".join(
+            f"({' → '.join(map(sequence_step_text, sequence.steps))})" for sequence in self.sequences)
+        return f"At least one ordered sequence of changes: {alternatives}."
+
+    def consume(self, chunk):
+        if self.winner is not None:
+            return
+
+        events = {}
+        for column in self.columns:
+            raw = chunk.frame[column]
+            # Normalize distinct readings once per chunk. Consecutive blanks or
+            # the first valid reading after a blank cannot generate an event.
+            values = raw.map({value: sequence_value(value) for value in raw.unique()})
+            previous = values.shift(fill_value=self.previous.get(column))
+            self.previous[column] = values.iat[-1]
+            events[column] = values[values.notna() & previous.notna() & values.ne(previous)]
+
+        completed = []
+        for index, sequence in enumerate(self.sequences):
+            if sequence.missing:
+                continue
+            position = -1
+            while sequence.matched < len(sequence.steps):
+                column, _ = sequence.steps[sequence.matched]
+                changes = events[column]
+                # Each step consumes a strictly later event, including when the
+                # same column appears twice or two columns change simultaneously.
+                candidates = changes.iloc[changes.index.searchsorted(position, side="right"):]
+                accepted = sequence.accepted[sequence.matched]
+                match = next((row for row, value in candidates.items() if value in accepted), None)
+                if match is None:
+                    break
+                position = match
+                sequence.record(chunk.offset + position + 1, column, chunk.frame.at[position, column])
+            if sequence.matched == len(sequence.steps):
+                completed.append((position, index))
+        if completed:
+            # Choose the first completion in source order, regardless of chunk size.
+            self.winner = min(completed)[1]
+
+    def finish(self, rows):
+        unavailable = [f"Sequence {index}: Missing columns · {', '.join(sequence.missing)}"
+                       for index, sequence in enumerate(self.sequences, 1) if sequence.missing]
+        if self.winner is not None:
+            winner = self.sequences[self.winner]
+            observed = [f"Sequence {self.winner + 1} matched ({winner.matched}/{len(winner.steps)} steps)"
+                        f" · {winner.evidence_text()}", *unavailable]
+            return self.result(" · ".join(observed))
+
+        observed = []
+        for index, sequence in enumerate(self.sequences, 1):
+            if sequence.missing:
+                continue
+            next_step = sequence_step_text(sequence.steps[sequence.matched])
+            prefix = (f"Sequence {index}: matched {sequence.matched}/{len(sequence.steps)} steps"
+                      f" · Next expected step {sequence.matched + 1}: {next_step}")
+            if sequence.readings:
+                prefix += f" · {sequence.evidence_text()}"
+            observed.append(prefix)
+            if not unavailable:
+                self.issue("Incomplete sequence", Sequence=index, Matched=sequence.matched,
+                           Expected=next_step, Observed=sequence.evidence_text())
+        return self.result(" · ".join([*observed, *unavailable]), blocked=bool(unavailable))
+
+
 class UserDefined(Evaluator):
     label = "User-defined"
     parameters = (
@@ -819,7 +949,7 @@ class UserDefined(Evaluator):
 RULES = {
     "sampling": SamplingInterval, "transitions": OrderedTransitions, "trigger_response": TriggerResponse,
     "range": NumericRange, "allowed": AllowedValues, "allowed_combinations": AllowedCombinations,
-    "custom": UserDefined,
+    "expected_sequence": ExpectedSequence, "custom": UserDefined,
 }
 
 
@@ -852,6 +982,26 @@ def _validate_criterion_fields(criterion: Criterion) -> Criterion:
         if parameter.kind == "boolean":
             if type(value) is not bool:
                 raise ValueError(f"{parameter.label} must be true or false.")
+        elif parameter.kind == "sequences":
+            if not isinstance(value, (tuple, list)) or not value:
+                raise ValueError("Enter at least one expected sequence.")
+            sequences = []
+            for number, steps in enumerate(value, 1):
+                if not isinstance(steps, (tuple, list)) or not steps:
+                    raise ValueError(f"Sequence {number} requires at least one step.")
+                sequence = []
+                for position, step in enumerate(steps, 1):
+                    if (not isinstance(step, (tuple, list)) or len(step) != 2
+                            or not isinstance(step[0], str) or not step[0].strip()):
+                        raise ValueError(f"Choose a column for sequence {number}, step {position}.")
+                    column, values = step
+                    if (not isinstance(values, (tuple, list)) or not values
+                            or any(sequence_value(item) is None for item in values)):
+                        raise ValueError(f"Enter at least one nonblank expected value for sequence {number}, "
+                                         f"step {position}.")
+                    sequence.append((column, tuple(item.strip() for item in values)))
+                sequences.append(tuple(sequence))
+            value = tuple(sequences)
         elif parameter.kind == "combinations":
             if not isinstance(value, (tuple, list)) or not value:
                 raise ValueError("Enter at least one approved combination.")
@@ -936,6 +1086,13 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
             rule = RULES[criterion.kind](criterion)
             if isinstance(rule, UserDefined):
                 custom[i] = rule, rule.compile()
+                continue
+            if isinstance(rule, ExpectedSequence):
+                rule.select_available(header.columns)
+                if rule.columns:
+                    evaluators[i] = rule
+                else:
+                    results[i] = rule.finish(0)
                 continue
             if header.report_time and rule.settings.get("time") == "% Time":
                 rule.settings = {**rule.settings, "time": header.report_time}

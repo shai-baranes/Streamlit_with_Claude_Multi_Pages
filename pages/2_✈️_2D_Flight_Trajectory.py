@@ -7,6 +7,7 @@ import plotly.graph_objects as go
 from framework.config import ELAPSED_COLUMN, MAX_POINTS
 from framework.state import current_html_export, ui
 from framework.trajectory import missing_trajectory_columns, dataset_trajectory
+from framework.trajectory_map import MAP_CREDIT, longitude_scale, offline_map_layout, unwrap_longitudes
 from utils import render_csv_metadata, require_data
 
 st = ui(__file__)
@@ -64,73 +65,90 @@ with c2:
 with c3:
     frame_duration = st.slider("Frame duration (ms)", min_value=100, max_value=1200, value=350, step=50)
 
-show_points = st.toggle("Show all route points", value=False)
+online = st.toggle("Use online map (OpenStreetMap)", value=False,
+                   help="Requires internet access. Exported HTML always uses the offline map.")
 
-# Match the offline map's relative zoom. MapLibre uses 512-pixel tiles and
-# Mercator M_POS_LAT, with about 480 pixels available above the time slider.
-def mercator_y(M_POS_LAT):
-    return math.asinh(math.tan(math.radians(max(-85.0511, min(85.0511, M_POS_LAT)))))
+# The fixed geography is separate from the moving traces in both map modes.
+unwrapped = unwrap_longitudes(lon)
+if online:
+    # MapLibre uses 512-pixel tiles and a Mercator projection.
+    def mercator_y(latitude):
+        return math.asinh(math.tan(math.radians(max(-85.0511, min(85.0511, latitude)))))
 
+    south, north = mercator_y(lat.min()), mercator_y(lat.max())
+    center_lat = math.degrees(math.atan(math.sinh((south + north) / 2)))
+    center_lon = ((unwrapped.min() + unwrapped.max()) / 2 + 180) % 360 - 180
+    span = max(math.degrees(north - south), unwrapped.max() - unwrapped.min(), 0.02)
+    fit_zoom = math.log2(360 * 340 / (512 * span))
+    map_zoom = max(0, min(18, fit_zoom + (zoom - 9) / 2))
+    map_layout = dict(map=dict(style="open-street-map", zoom=map_zoom,
+                               center=dict(lat=center_lat, lon=center_lon)),
+                      plot_bgcolor="#f5f7fa")
+    trace_name = "scattermap"
+    coordinates = dict(lat=lat, lon=lon)
+    hover = "Seconds elapsed: %{text}<br>Lat=%{lat:.5f}<br>Lon=%{lon:.5f}<extra></extra>"
+    hover_data = {}
+else:
+    # The local longitude scale gives a familiar aspect at the route latitude and
+    # keeps polar positions visible. Use the original coordinates for hover text.
+    scale = longitude_scale(lat)
+    # Seven decimal places keep centimeter-scale geometry and avoid bloating the
+    # cumulative frame payload. Raw coordinates remain available in hover text.
+    coordinates = dict(x=(unwrapped * scale).round(7).tolist(), y=lat.round(7).tolist())
+    map_layout = offline_map_layout(coordinates["x"], lat, scale, zoom)
+    trace_name = "scatter"
+    hover = "%{hovertext}<extra></extra>"
+    hover_data = dict(hovertext=[
+        f"Seconds elapsed: {label}<br>Lat={latitude:.5f}<br>Lon={longitude:.5f}"
+        for label, latitude, longitude in zip(times, lat, lon)
+    ])
 
-south, north = mercator_y(lat.min()), mercator_y(lat.max())
-center_lat = math.degrees(math.atan(math.sinh((south + north) / 2)))
-span = max(math.degrees(north - south), lon.max() - lon.min(), 0.02)
-fit_zoom = math.log2(360 * 340 / (512 * span))
-map_zoom = max(0, min(18, fit_zoom + (zoom - 9) / 2))
+def segment(start, stop):
+    return {field: values[start:stop] for field, values in coordinates.items()}
 
-# Keep the route and optional sample markers static. Each frame updates only
-# the traveled line and current position, with a unique index for tied times.
-hover = "Seconds elapsed: %{text}<br>Lat=%{lat:.5f}<br>Lon=%{lon:.5f}<extra></extra>"
+def details(start, stop):
+    return {field: values[start:stop] for field, values in hover_data.items()}
+
 traces = [
-    go.Scattermap(
-        lat=lat, lon=lon, mode="lines", name="Full trajectory",
+    dict(type=trace_name,
+        **coordinates, mode="lines", name="Full trajectory",
         line=dict(color="rgba(140,140,140,0.85)", width=4), hoverinfo="skip",
     ),
-    go.Scattermap(
-        lat=lat[:1], lon=lon[:1], mode="lines", name="Achieved trajectory",
+    dict(type=trace_name,
+        **segment(0, 1), mode="lines", name="Achieved trajectory",
         line=dict(color="#1976D2", width=5), hoverinfo="skip",
     ),
-    go.Scattermap(
-        lat=lat[:1], lon=lon[:1], mode="markers+text", name="Current position",
+    dict(type=trace_name,
+        **segment(0, 1), **details(0, 1), mode="markers+text", name="Current position",
         marker=dict(size=marker_size, color="#0D47A1"),
         text=times[:1], textposition="top right", hovertemplate=hover,
     ),
 ]
-if show_points:
-    traces.append(go.Scattermap(
-        lat=lat, lon=lon, mode="markers", name="All samples",
-        marker=dict(size=6, color="rgba(24,95,165,0.45)"), text=times, hovertemplate=hover,
-    ))
 
 frames = [
     dict(
         name=str(i), traces=[1, 2],
         data=[
-            dict(type="scattermap", lat=lat[:i + 1], lon=lon[:i + 1]),
-            dict(type="scattermap", lat=[lat[i]], lon=[lon[i]], text=[label]),
+            dict(type=trace_name, **segment(0, i + 1)),
+            dict(type=trace_name, **segment(i, i + 1), **details(i, i + 1), text=[label]),
         ],
     )
     for i, label in enumerate(times)
 ]
-fig = go.Figure(data=traces, frames=frames)
-
-fig.update_layout(
+layout = dict(
     height=650,
     margin=dict(l=10, r=10, t=60, b=10),
     paper_bgcolor="#f5f7fa",
-    plot_bgcolor="#f5f7fa",
     title="Position over time",
-    map=dict(
-        style="open-street-map",
-        zoom=map_zoom,
-        center=dict(lat=center_lat, lon=(lon.min() + lon.max()) / 2),
-    ),
+    **map_layout,
     updatemenus=[
         dict(
             type="buttons",
             direction="left",
             x=0.0,
+            xanchor="left",
             y=1.02,
+            yanchor="bottom",
             showactive=False,
             buttons=[
                 dict(
@@ -139,7 +157,7 @@ fig.update_layout(
                     args=[
                         None,
                         dict(
-                            frame=dict(duration=frame_duration, redraw=True),
+                            frame=dict(duration=frame_duration, redraw=online),
                             transition=dict(duration=0),
                             fromcurrent=True,
                         ),
@@ -175,7 +193,7 @@ fig.update_layout(
                     args=[
                         [str(i)],
                         dict(
-                            frame=dict(duration=0, redraw=True),
+                            frame=dict(duration=0, redraw=online),
                             transition=dict(duration=0),
                             mode="immediate",
                         ),
@@ -194,7 +212,10 @@ fig.update_layout(
     ),
 )
 
-st.plotly_chart(fig, theme=None)
+fig = go.Figure(data=traces, frames=frames, layout=layout)
+st.plotly_chart(fig, theme=None, config={"scrollZoom": True})
+if not online:
+    st.caption(MAP_CREDIT)
 st.end_export_exclusion()
 
 report = current_html_export()
@@ -202,5 +223,5 @@ if report is not None:
     from framework.trajectory_export import export_trajectory
 
     export_trajectory(report, geo_df, zoom=zoom, marker_size=marker_size,
-                      frame_duration=frame_duration, show_points=show_points)
+                      frame_duration=frame_duration)
 st.finish_html_export()

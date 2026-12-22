@@ -262,3 +262,21 @@ def test_ocean_has_nonzero_width_for_coincident_endpoints(M_POS_LONG, M_POS_LAT)
         low, high = min(ocean[axis]), max(ocean[axis])
         assert -limit <= low < high <= limit
         assert high - low <= 0.000201
+
+
+@pytest.mark.parametrize("longitudes", [[179, -179], [-179, 179]])
+def test_world_map_fits_date_line_and_preserves_polar_positions(longitudes):
+    from framework.trajectory_map import longitude_scale, offline_map_layout, unwrap_longitudes
+
+    latitudes = np.array([89.0, 90.0])
+    scale = longitude_scale(latitudes)
+    projected = unwrap_longitudes(longitudes) * scale
+    assert abs(projected[1] - projected[0]) == pytest.approx(2 * scale)
+    layout = offline_map_layout(projected, latitudes, scale, zoom=9)
+    west, east = layout["xaxis"]["range"]
+    south, north = layout["yaxis"]["range"]
+    assert west < min(projected) < max(projected) < east
+    assert east - west < 1
+    assert south < 89 and north > 90
+    assert layout["images"][0]["source"].startswith("data:image/svg+xml;base64,")
+    assert layout["images"][0]["y"] == 90

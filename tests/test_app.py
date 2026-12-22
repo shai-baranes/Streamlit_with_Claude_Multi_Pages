@@ -73,6 +73,49 @@ def test_animated_map_requires_loaded_elapsed_time_and_coordinates():
     assert not app.exception and 'No usable route positions' in app.info[0].value
     assert not app.get('plotly_chart')
 
+
+def test_trajectory_map_mode_survives_navigation_and_resets_on_import(tmp_path, monkeypatch):
+    from framework import data
+
+    monkeypatch.setattr(data, "ROOT", tmp_path / "sessions")
+    first = tmp_path / "japan.csv"
+    first.write_text("% Time,M_POS_LAT,M_POS_LONG\n0,35,139\n1,36,140\n")
+    bad = tmp_path / "bad.csv"
+    bad.write_text('% Time,M_POS_LAT,M_POS_LONG\n0,35,"unclosed\n')
+    replacement = tmp_path / "date-line.csv"
+    replacement.write_text("% Time,M_POS_LAT,M_POS_LONG\n0,51,179\n1,51,-179\n")
+
+    app = AppTest.from_file(str(ROOT / "Load CSV.py"))
+    app.session_state["pending_source"] = first
+    app.run()
+    app.button[-1].click().run()
+    map_page = "pages/2_✈️_2D_Flight_Trajectory.py"
+
+    def online_toggle():
+        return next(w for w in app.toggle if w.label.startswith("Use online map"))
+
+    app.switch_page(map_page).run()
+    assert not online_toggle().value
+    online_toggle().set_value(True).run()
+    app.switch_page("Load CSV.py").run()
+    app.switch_page(map_page).run()
+    assert online_toggle().value
+
+    app.session_state["pending_source"] = bad
+    app.switch_page("Load CSV.py").run()
+    app.button[-1].click().run()
+    assert app.error
+    app.switch_page(map_page).run()
+    assert online_toggle().value
+
+    app.session_state["pending_source"] = replacement
+    app.switch_page("Load CSV.py").run()
+    app.button[-1].click().run()
+    app.switch_page(map_page).run()
+    assert not app.exception and not online_toggle().value
+    assert app.session_state["df_full"]["M_POS_LONG"].tolist() == [179, -179]
+
+
 def test_engineering_and_sales_gate():
     import pandas as pd
     frame = pd.DataFrame({'time':[0,1,2], 'state':['a','a','b'], 'speed':[1,2,3]})

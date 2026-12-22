@@ -1,22 +1,24 @@
-"""Standalone export adapter for a time-ordered route in the bundled region."""
+"""Standalone export adapter for a time-ordered route on the bundled world map."""
 import json
 from pathlib import Path
 
 from framework.config import ELAPSED_COLUMN
+from framework.trajectory_map import MAP_PATH, longitude_scale, unwrap_longitudes
 
 
-def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, show_points):
+def export_trajectory(report, samples, *, zoom, marker_size, frame_duration):
     """Use the live map's ordered samples and original elapsed time reference."""
     assets = Path(__file__).parent
 
     def payload():
         return json.dumps({
             "route": list(samples[[ELAPSED_COLUMN, "M_POS_LAT", "M_POS_LONG"]].itertuples(index=False, name=None)),
-            "coast": json.loads((assets / "trajectory_coastline.json").read_text(encoding="utf-8")),
+            "coast": json.loads(MAP_PATH.read_text(encoding="utf-8")),
+            "longitudeScale": longitude_scale(samples["M_POS_LAT"]),
+            "unwrappedLongitudes": unwrap_longitudes(samples["M_POS_LONG"]).tolist(),
             "zoom": zoom,
             "markerSize": marker_size,
             "frameDuration": frame_duration,
-            "showPoints": show_points,
         }, separators=(",", ":"), allow_nan=False)
 
     report.component(
@@ -33,9 +35,6 @@ def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, sho
             <input data-control="duration" type="range" min="100" max="1200" step="50">
           </label>
         </div>
-        <label class="trajectory-points">
-          <input data-control="points" type="checkbox"> Show all route points
-        </label>
         <div class="trajectory-playback">
           <button type="button" data-control="play">Play</button>
           <button type="button" data-control="pause">Pause</button>
@@ -45,19 +44,24 @@ def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, sho
         </div>
         <svg class="trajectory-map" tabindex="0" role="img"
              aria-label="Trajectory map. Use the arrow keys to pan and plus or minus to zoom.">
+          <defs>
+            <g id="trajectory-base-map">
+              <rect class="trajectory-water"></rect>
+              <path class="trajectory-land"></path>
+              <path class="trajectory-borders"></path>
+            </g>
+          </defs>
           <g class="trajectory-world">
-            <rect class="trajectory-water"></rect>
-            <path class="trajectory-land"></path>
+            <g class="trajectory-geography"></g>
             <polyline class="trajectory-route"></polyline>
             <polyline class="trajectory-traveled"></polyline>
           </g>
-          <g class="trajectory-samples"></g>
           <circle class="trajectory-current"><title></title></circle>
           <text class="trajectory-time" aria-hidden="true"></text>
         </svg>
         <div class="trajectory-caption">
           <output class="trajectory-position" aria-live="off"></output>
-          <small>Offline coastline · <span class="trajectory-credit"></span></small>
+          <small>Offline world map · <span class="trajectory-credit"></span></small>
         </div>
         """,
         css="""
@@ -66,8 +70,7 @@ def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, sho
         .trajectory-settings label,.trajectory-playback label {min-width:0}
         .trajectory-value {font-variant-numeric:tabular-nums}
         .trajectory-settings input,.trajectory-playback input {display:block;width:100%;margin:0}
-        .trajectory-points {display:inline-block;margin:.75rem 0}
-        .trajectory-playback {display:flex;align-items:end;gap:.5rem;margin-bottom:.75rem}
+        .trajectory-playback {display:flex;align-items:end;gap:.5rem;margin:.75rem 0}
         .trajectory-playback label {flex:1;margin-left:.5rem}
         .trajectory-playback button {font:inherit;padding:.3rem .7rem}
         .trajectory-map {display:block;width:100%;height:clamp(320px,60vh,600px);
@@ -75,11 +78,11 @@ def export_trajectory(report, samples, *, zoom, marker_size, frame_duration, sho
         .trajectory-map:active {cursor:grabbing}
         .trajectory-water {fill:#dceef5}
         .trajectory-land {fill:#e7e9d9;fill-rule:evenodd}
+        .trajectory-borders {fill:none;stroke:#000000;stroke-width:.03;vector-effect:non-scaling-stroke}
         .trajectory-route,.trajectory-traveled {fill:none;stroke-linejoin:round;stroke-linecap:round;
           vector-effect:non-scaling-stroke}
         .trajectory-route {stroke:#727981;stroke-width:3}
         .trajectory-traveled {stroke:#1976d2;stroke-width:4}
-        .trajectory-samples circle {fill:#37698f;stroke:white;stroke-width:1}
         .trajectory-current {fill:#0d47a1;stroke:white;stroke-width:2}
         .trajectory-time {font-weight:600;fill:#0d47a1;paint-order:stroke;stroke:white;stroke-width:3;
           pointer-events:none}

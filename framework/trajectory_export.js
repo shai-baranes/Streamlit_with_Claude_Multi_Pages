@@ -4,25 +4,22 @@ function renderTrajectory({parentElement: root, data}) {
   const zoom = control("zoom");
   const marker = control("marker");
   const duration = control("duration");
-  const showPoints = control("points");
   const stepControl = control("step");
   const play = control("play");
   const pause = control("pause");
   const map = select("map");
   const world = select("world");
   const traveled = select("traveled");
-  const sampleLayer = select("samples");
   const current = select("current");
   const timeLabel = select("time");
   const position = select("position");
 
+  const longitudeScale = data.longitudeScale;
   function project(lon, lat) {
-    const radians = Math.PI / 180;
-    const M_POS_LAT = Math.max(-85.0511, Math.min(85.0511, lat)) * radians;
-    return [lon, -Math.asinh(Math.tan(M_POS_LAT)) / radians];
+    return [lon * longitudeScale, -lat];
   }
 
-  const route = data.route.map(([, lat, lon]) => project(lon, lat));
+  const route = data.route.map(([, lat], index) => project(data.unwrappedLongitudes[index], lat));
   const last = route.length - 1;
   const west = Math.min(...route.map(([x]) => x));
   const east = Math.max(...route.map(([x]) => x));
@@ -40,7 +37,6 @@ function renderTrajectory({parentElement: root, data}) {
   zoom.value = data.zoom;
   marker.value = data.markerSize;
   duration.value = data.frameDuration;
-  showPoints.checked = data.showPoints;
   stepControl.max = last;
   select("credit").textContent = data.coast.source;
   const [minLon, minLat, maxLon, maxLat] = data.coast.bounds;
@@ -51,24 +47,26 @@ function renderTrajectory({parentElement: root, data}) {
   water.setAttribute("y", top);
   water.setAttribute("width", right - left);
   water.setAttribute("height", bottom - top);
-  const paths = data.coast.rings.map(ring => "M " + ring.map(point => project(...point).join(",")).join(" L ") + " Z");
-  select("land").setAttribute("d", paths.join(" "));
+  const mapPath = (features, close) => features.map(feature =>
+    "M " + feature.map(point => project(...point).join(",")).join(" L ") + (close ? " Z" : "")
+  ).join(" ");
+  select("land").setAttribute("d", mapPath(data.coast.rings, true));
+  select("borders").setAttribute("d", mapPath(data.coast.borders, false));
+  // Reuse the same public world geometry for adjacent copies across the date line.
+  const firstWorld = Math.floor((west / longitudeScale + 180) / 360) - 1;
+  const lastWorld = Math.floor((east / longitudeScale + 180) / 360) + 1;
+  for (let index = firstWorld; index <= lastWorld; index++) {
+    const copy = document.createElementNS(map.namespaceURI, "use");
+    copy.setAttribute("href", "#trajectory-base-map");
+    copy.setAttribute("x", index * 360 * longitudeScale);
+    select("geography").append(copy);
+  }
   select("route").setAttribute("points", route.join(" "));
 
   function pointDetails(index) {
     const [time, lat, lon] = data.route[index];
     return `Seconds elapsed: ${time.toFixed(3)} s · Lat ${lat.toFixed(5)} · Lon ${lon.toFixed(5)}`;
   }
-
-  const samples = route.map((_, index) => {
-    const circle = document.createElementNS(map.namespaceURI, "circle");
-    const title = document.createElementNS(map.namespaceURI, "title");
-    circle.setAttribute("r", 3.5);
-    title.textContent = pointDetails(index);
-    circle.append(title);
-    sampleLayer.append(circle);
-    return circle;
-  });
 
   function setOutput(input, text) {
     input.labels[0].querySelector(".trajectory-value").textContent = text;
@@ -96,7 +94,6 @@ function renderTrajectory({parentElement: root, data}) {
                      height / Math.max(1.35 * (south - north), 0.2)) * 2 ** ((zoom.valueAsNumber - 9) / 2);
     world.setAttribute("transform",
       `translate(${width / 2} ${height / 2}) scale(${scale}) translate(${-centerX} ${-centerY})`);
-    samples.forEach((circle, index) => place(circle, route[index]));
     drawCurrent();
   }
 
@@ -155,7 +152,6 @@ function renderTrajectory({parentElement: root, data}) {
     current.setAttribute("r", marker.valueAsNumber / 2);
     drawCurrent();
   };
-  showPoints.onchange = () => sampleLayer.style.display = showPoints.checked ? "" : "none";
   zoom.oninput = () => {
     setOutput(zoom, zoom.value);
     drawMap();
@@ -207,7 +203,6 @@ function renderTrajectory({parentElement: root, data}) {
   zoom.oninput();
   marker.oninput();
   duration.oninput();
-  showPoints.onchange();
   stopPlayback();
   drawStep();
 }
