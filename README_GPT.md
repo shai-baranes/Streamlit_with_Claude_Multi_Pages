@@ -189,9 +189,10 @@ ignore case.
 
 Select a row in the criteria table and click **Edit selected criterion**.
 Use **Add criterion** to open the template picker and enter a criterion name.
-The name is initially blank for a new criterion. **Apply changes** and
-**Add to suite** update the draft. **Cancel** discards the open edit.
-Use **Delete selected criterion** to remove a criterion from the draft.
+The name is initially blank for a new criterion. **Apply changes**, **Add to suite**,
+and confirmed **Delete selected criterion** changes save immediately in a named
+shared suite. Built-in and unnamed suites remain drafts until saved under a name.
+**Cancel** discards the open edit.
 Available templates cover sampling intervals, trigger and response checks,
 inclusive numeric ranges, allowed values, allowed combinations, expected
 sequences, and user-defined assertions. Existing Ordered transitions criteria,
@@ -506,9 +507,10 @@ next check. Calculations run on demand and are private to the active session.
 
 Use **New suite** to start with no criteria, **Save as new suite** to share a
 copy, and **Save suite** to publish a new revision. On an existing named shared
-suite, **Add to suite** immediately saves just the new criterion as a new revision.
-Any other draft edits or removals remain unsaved until **Save suite**. New or
-built-in suites still require a named save. Saved suites may contain
+suite, **Add to suite**, **Apply changes**, and **Confirm removal** immediately
+save only the affected criterion as a new revision. No separate suite save is
+required. Other legacy draft changes remain private; a new or built-in suite
+still requires a named save. Saved suites may contain
 zero to 50 criteria. Enable at least one criterion before running verification.
 Use **Delete suite** to remove a saved suite for everyone on the server.
 The built-in **Timing and power** suite is always available.
@@ -526,9 +528,10 @@ On the server, edit `criteria_password.txt` in the project folder next to
 The service account must be able to read the file. The app checks the current
 file whenever a deletion is confirmed, so a server restart is unnecessary.
 The password is required when removing a criterion from a published or built-in
-suite, when saving a revision that removes previously saved criteria, and when
-deleting a saved suite. The first check protects the draft and the second check
-protects the shared revision if the password changes before saving.
+suite, when explicitly saving a legacy draft that removes previously saved
+criteria, and when deleting a saved suite. Confirming removal from a named shared
+suite authorizes and persists that removal immediately; there is no second save
+or password prompt for the same removal.
 Creating, copying, renaming and editing suites, removing a newly added unsaved
 criterion, and running verification do not require a password.
 

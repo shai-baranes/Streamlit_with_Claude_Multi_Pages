@@ -156,7 +156,8 @@ with st.container(key="criteria-controls"):
         delete = st.button("Delete suite", disabled=saved is None or suite_id == STARTER.id)
 
     if saved is not None and (draft is None or draft.id != saved.id
-            or (not delete and draft == st.session_state.get("base_suite") and not removed_criteria(st, draft)
+            or (not delete and not st.session_state.get("dialog")
+                and draft == st.session_state.get("base_suite") and not removed_criteria(st, draft)
                 and draft != saved)):
         load_draft(saved)
         draft = saved

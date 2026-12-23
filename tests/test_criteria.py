@@ -674,8 +674,6 @@ def test_trigger_response_editor_and_shared_suite_round_trip(tmp_path, monkeypat
     widget(app, "checkbox", "Verify response starting value").uncheck()
     widget(app, "checkbox", "Enabled for verification").uncheck().run()
     widget(app, "button", "Apply changes").click().run()
-    widget(app, "button", "Save suite").click().run()
-    widget(app, "button", "Save changes").click().run()
     revised, = SuiteStore().list()
     assert revised.revision == 2
     assert revised.criteria[-1].options["response_start"] is None
@@ -728,8 +726,6 @@ def test_expected_range_editor_add_save_and_edit(tmp_path, monkeypatch):
     widget(app, "checkbox", require).uncheck().run()
     assert all(item.label != "Expected minimum" for item in app.text_input)
     widget(app, "button", "Apply changes").click().run()
-    widget(app, "button", "Save suite").click().run()
-    widget(app, "button", "Save changes").click().run()
     revised, = SuiteStore().list()
     assert revised.id == saved.id and revised.revision == 2
     assert revised.criteria[-1].options["expected_lower"] is None
@@ -1982,9 +1978,7 @@ def test_empty_suite_lifecycle_and_deletion_password(tmp_path, monkeypatch):
     click("Add criterion")
     widget(app, "text_input", "Criterion name").set_value("Sampling interval")
     click("Add to suite")
-    click("Save suite")
-    assert all(item.label != "Deletion password" for item in app.text_input)
-    click("Save changes")
+    assert len(SuiteStore().list()[0].criteria) == 1
     click("Run verification")
     assert app.download_button
     click("Delete selected criterion")
@@ -1993,25 +1987,22 @@ def test_empty_suite_lifecycle_and_deletion_password(tmp_path, monkeypatch):
     click("Confirm removal")
     assert any("Incorrect deletion password" in item.value for item in app.error)
     assert not widget(app, "button", "Run verification").disabled
+    assert len(SuiteStore().list()[0].criteria) == 1
+    # Recheck the current password at confirmation, not the one when the
+    # dialog opened. A failed confirmation must not change the database.
+    password.write_text("second-secret", encoding="ascii")
     widget(app, "text_input", "Deletion password").set_value("first-secret")
     click("Confirm removal")
+    assert any("Incorrect deletion password" in item.value for item in app.error)
+    assert len(SuiteStore().list()[0].criteria) == 1
+    widget(app, "text_input", "Deletion password").set_value("second-secret")
+    click("Confirm removal")
+    assert SuiteStore().list()[0].criteria == ()
     assert widget(app, "button", "Run verification").disabled
     assert app.download_button
     assert any("Previous verification" in item.value for item in app.subheader)
-    click("Save suite")
-    assert widget(app, "text_input", "Deletion password")
-    widget(app, "text_input", "Deletion password").set_value("wrong")
-    click("Save changes")
-    assert any("Incorrect deletion password" in item.value for item in app.error)
-    assert len(SuiteStore().list()[0].criteria) == 1
-    password.write_text("second-secret", encoding="ascii")
-    widget(app, "text_input", "Deletion password").set_value("first-secret")
-    click("Save changes")
-    assert len(SuiteStore().list()[0].criteria) == 1
-    widget(app, "text_input", "Deletion password").set_value("second-secret")
-    click("Save changes")
-    assert SuiteStore().list()[0].criteria == ()
-    assert app.download_button
+    # No second password or suite save is required.
+    assert all(item.label != "Deletion password" for item in app.text_input)
 
     click("Delete suite")
     widget(app, "text_input", "Deletion password").set_value("wrong")
@@ -2052,9 +2043,11 @@ def test_add_to_named_suite_persists_without_saving_other_draft_edits(tmp_path, 
     app.run()
     widget(app, "selectbox", "Suite").select(original.id).run()
 
-    widget(app, "button", "Edit selected criterion").click().run()
-    widget(app, "text_input", "Criterion name").set_value("Draft rename")
-    widget(app, "button", "Apply changes").click().run()
+    # Simulate a draft created by an older app version, before edits autosaved.
+    scope = "legacy:" + PAGE.stem + ":"
+    app.session_state[scope + "draft"] = replace(
+        original, criteria=(replace(original.criteria[0], name="Draft rename"), *original.criteria[1:]))
+    app.run()
     widget(app, "button", "Add criterion").click().run()
     widget(app, "text_input", "Criterion name").set_value("New check")
     widget(app, "button", "Add to suite").click().run()
@@ -2122,10 +2115,9 @@ def test_saved_deletion_tracks_origin_and_preserves_other_session(tmp_path, monk
     click("Edit selected criterion")
     widget(app, "text_input", "Criterion name").set_value("Renamed")
     click("Apply changes")
-    click("Save suite")
     assert all(item.label != "Deletion password" for item in app.text_input)
-    click("Save changes")
     updated, = store.list()
+    assert updated.revision == saved.revision + 1
     assert updated.criteria[0].name == "Renamed"
     with pytest.raises(SuiteError, match="changed"):
         store.delete(saved)
@@ -2137,25 +2129,23 @@ def test_saved_deletion_tracks_origin_and_preserves_other_session(tmp_path, monk
     click("Delete selected criterion")
     widget(app, "text_input", "Deletion password").set_value("test-secret")
     click("Confirm removal")
+    removed, = store.list()
+    assert removed.revision == updated.revision + 1
+    assert removed.criteria == updated.criteria[1:]
     click("Add criterion")
     widget(app, "text_input", "Criterion name").set_value("Sampling interval")
     click("Add to suite")
-    # Only the addition is published; the prior removal remains a draft.
     latest, = store.list()
-    assert latest.revision == updated.revision + 1
-    assert latest.criteria[:-1] == updated.criteria
+    assert latest.revision == removed.revision + 1
+    assert latest.criteria[:-1] == removed.criteria
     updated = latest
-    click("Save suite")
-    assert widget(app, "text_input", "Deletion password")
-    click("Cancel")
-    click("New suite")
-    assert widget(app, "button", "Discard and start new")
-    click("Cancel")
-    assert len(app.dataframe[0].value) == 2
-    click("Save as new suite")
-    assert all(item.label != "Deletion password" for item in app.text_input)
-    click("Cancel")
-    # Deleting from another session must not discard this unsaved draft.
+    # A second session sees both the deletion and the addition.
+    other = AppTest.from_file(str(PAGE))
+    other.session_state["dataset"] = source
+    other.run()
+    widget(other, "selectbox", "Suite").select(updated.id).run()
+    assert other.dataframe[0].value["Criterion"].tolist() == [rule.name for rule in updated.criteria]
+    # Deleting from another session must not discard the local copy.
     store.delete(updated)
     app.run()
     assert not app.exception
@@ -2217,3 +2207,134 @@ def test_published_criterion_removal_from_edit_dialog_requires_password(tmp_path
     widget(app, "text_input", "Deletion password").set_value("test-secret")
     click("Confirm removal")
     assert len(app.dataframe[0].value) == len(STARTER.criteria) - 1
+
+
+@pytest.mark.parametrize("deleting", [False, True])
+def test_named_criterion_change_conflict_retains_editor(tmp_path, monkeypatch, deleting):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    password.write_text("test-secret", encoding="ascii")
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    store = SuiteStore()
+    original = store.save("Shared", STARTER.criteria)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app.run()
+    widget(app, "selectbox", "Suite").select(original.id).run()
+    if deleting:
+        widget(app, "button", "Delete selected criterion").click().run()
+        widget(app, "text_input", "Deletion password").set_value("test-secret")
+        action = "Confirm removal"
+    else:
+        widget(app, "button", "Edit selected criterion").click().run()
+        widget(app, "text_input", "Criterion name").set_value("My rename")
+        action = "Apply changes"
+
+    newer = store.save("Shared", (*original.criteria, replace(original.criteria[0], name="Other change")),
+                       previous=original)
+    widget(app, "button", action).click().run()
+    assert not app.exception
+    assert any("This suite changed" in error.value for error in app.error)
+    assert store.list() == [newer]
+    assert app.dataframe[0].value["Criterion"].tolist() == [rule.name for rule in original.criteria]
+    if not deleting:
+        assert widget(app, "text_input", "Criterion name").value == "My rename"
+
+
+def test_named_criterion_edit_and_delete_preserve_unrelated_legacy_drafts(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    password.write_text("test-secret", encoding="ascii")
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    store = SuiteStore()
+    original = store.save("Shared", (*STARTER.criteria, replace(STARTER.criteria[0], name="Third")))
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app.run()
+    widget(app, "selectbox", "Suite").select(original.id).run()
+    scope = "legacy:" + PAGE.stem + ":"
+    app.session_state[scope + "draft"] = replace(
+        original, criteria=(original.criteria[0], replace(original.criteria[1], name="Private edit"),
+                            original.criteria[2]))
+    app.run()
+
+    widget(app, "button", "Edit selected criterion").click().run()
+    widget(app, "text_input", "Criterion name").set_value("Published rename")
+    widget(app, "button", "Apply changes").click().run()
+    updated, = store.list()
+    assert updated.revision == original.revision + 1
+    assert updated.criteria[0].name == "Published rename"
+    assert updated.criteria[1:] == original.criteria[1:]
+    assert app.dataframe[0].value["Criterion"].tolist() == ["Published rename", "Private edit", "Third"]
+
+    widget(app, "button", "Delete selected criterion").click().run()
+    widget(app, "text_input", "Deletion password").set_value("test-secret")
+    widget(app, "button", "Confirm removal").click().run()
+    removed, = store.list()
+    assert removed.revision == updated.revision + 1
+    assert removed.criteria == original.criteria[1:]
+    assert app.dataframe[0].value["Criterion"].tolist() == ["Private edit", "Third"]
+    assert app.session_state[scope + "criterion_origins"] == (0, 1)
+
+    # Edit the shifted second row: this must not replace the wrong saved row.
+    app.session_state[scope + "criteria_selection"] = 1
+    app.session_state[scope + "criteria_table_revision"] += 1
+    app.run()
+    widget(app, "button", "Edit selected criterion").click().run()
+    widget(app, "text_input", "Criterion name").set_value("Shifted edit")
+    widget(app, "button", "Apply changes").click().run()
+    final, = store.list()
+    assert final.criteria[0] == original.criteria[1]
+    assert final.criteria[1].name == "Shifted edit"
+    assert app.dataframe[0].value["Criterion"].tolist() == ["Private edit", "Shifted edit"]
+    assert not app.exception
+
+
+def test_edit_and_remove_from_named_editor_retry_write_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    password = tmp_path / "criteria_password.txt"
+    password.write_text("test-secret", encoding="ascii")
+    monkeypatch.setattr(criteria_store, "PASSWORD_PATH", password)
+    store = SuiteStore()
+    original = store.save("Shared", STARTER.criteria)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = dataset(tmp_path, "% Time,Seconds\n0,0\n0.01,1\n", ["Seconds"])
+    app.run()
+    widget(app, "selectbox", "Suite").select(original.id).run()
+
+    def reject(*args, **kwargs):
+        raise SuiteError("Unable to access the shared suite store.")
+
+    widget(app, "button", "Edit selected criterion").click().run()
+    widget(app, "button", "Apply changes").click().run()
+    assert store.list() == [original]  # no-op must not advance the revision
+
+    widget(app, "button", "Edit selected criterion").click().run()
+    widget(app, "text_input", "Criterion name").set_value("Renamed")
+    with monkeypatch.context() as m:
+        m.setattr(SuiteStore, "save", reject)
+        widget(app, "button", "Apply changes").click().run()
+        assert any("Unable to access" in error.value for error in app.error)
+        assert widget(app, "text_input", "Criterion name").value == "Renamed"
+        assert store.list() == [original]
+    widget(app, "button", "Apply changes").click().run()
+    edited, = store.list()
+    assert edited.revision == original.revision + 1
+    assert edited.criteria[0].name == "Renamed"
+
+    widget(app, "button", "Edit selected criterion").click().run()
+    widget(app, "button", "Remove criterion").click().run()
+    widget(app, "text_input", "Deletion password").set_value("test-secret")
+    with monkeypatch.context() as m:
+        m.setattr(SuiteStore, "save", reject)
+        widget(app, "button", "Confirm removal").click().run()
+        assert any("Unable to access" in error.value for error in app.error)
+        assert store.list() == [edited]
+        assert app.dataframe[0].value["Criterion"].tolist()[0] == "Renamed"
+    widget(app, "text_input", "Deletion password").set_value("test-secret")
+    widget(app, "button", "Confirm removal").click().run()
+    removed, = store.list()
+    assert removed.revision == edited.revision + 1
+    assert removed.criteria == edited.criteria[1:]
+    assert all(item.label != "Deletion password" for item in app.text_input)
+    assert not app.exception

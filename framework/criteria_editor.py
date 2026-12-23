@@ -732,29 +732,69 @@ def add_criterion(st, draft, checked, store):
                  origins=(*origins, len(base.criteria)))
 
 
+def change_criterion(st, draft, index, checked, store):
+    """Persist only the selected saved row; keep unrelated legacy drafts private."""
+    rules = list(draft.criteria)
+    origins = list(criterion_origins(st, draft))
+    base = st.session_state["base_suite"]
+    origin = origins[index]
+    deleting = checked is None
+    shared = base.id != STARTER.id and base.revision != 0
+
+    if shared and origin is not None:
+        if not 0 <= origin < len(base.criteria):
+            raise SuiteError("Reload the saved suite before changing a criterion with an unknown origin.")
+        saved_rules = list(base.criteria)
+        if deleting:
+            saved_rules.pop(origin)
+        else:
+            saved_rules[origin] = checked
+        if tuple(saved_rules) != base.criteria:
+            # The store verifies the base revision atomically. Do not update
+            # any session state until the write succeeds.
+            written = store.save(base.name, saved_rules, previous=base)
+            st.session_state["base_suite"] = written
+            draft = replace(draft, revision=written.revision)
+            verb = "removed from" if deleting else "saved to"
+            message = f"Criterion {verb} {written.name} (revision {written.revision})."
+            if previous_notice := st.session_state.get("criterion_notice"):
+                message = f"{previous_notice} {message}"
+            st.session_state["criterion_notice"] = message
+
+    if deleting:
+        rules.pop(index)
+        origins.pop(index)
+        if shared and origin is not None:
+            # Remaining origin indices refer to the new saved revision.
+            origins = [i - 1 if i is not None and i > origin else i for i in origins]
+        selected = min(index, len(rules) - 1) if rules else None
+    else:
+        rules[index] = checked
+        selected = index
+    commit_draft(st, draft, rules, selected, origins=origins)
+
+
 def rule_editor(st, draft, dataset, store):
     index = st.session_state["editor_index"]
     adding = index is None
     rules = list(draft.criteria)
     with st.container(key="criteria-editor"):
         if st.session_state["confirm_remove"]:
-            st.text(f'Remove “{rules[index].name}” from this suite draft?')
-            origins = list(criterion_origins(st, draft))
-            # A row inherited from a published suite requires authorization
-            # before it disappears from the draft, even if it has been edited.
+            origins = criterion_origins(st, draft)
+            shared = draft.id != STARTER.id and draft.revision != 0 and origins[index] is not None
+            destination = "the shared suite for everyone on this server" if shared else "this suite draft"
+            st.text(f'Remove “{rules[index].name}” from {destination}?')
+            # Check authorization immediately before removing a published or
+            # built-in row, even if it was renamed in a legacy draft.
             prompt = deletion_prompt(st) if origins[index] is not None else None
             with st.container(horizontal=True):
                 if st.button("Confirm removal", type="primary"):
                     try:
                         if prompt is not None:
                             confirm_deletion(prompt)
-                    except SuiteError as error:
+                        change_criterion(st, draft, index, None, store)
+                    except ValueError as error:
                         st.error(str(error))
-                    else:
-                        rules.pop(index)
-                        origins.pop(index)
-                        selected = min(index, len(rules) - 1) if rules else None
-                        commit_draft(st, draft, rules, selected, origins=origins)
                 if st.button("Keep criterion"):
                     if st.session_state["dialog"] == "remove":
                         dismiss_editor(st)
@@ -774,6 +814,10 @@ def rule_editor(st, draft, dataset, store):
         else:
             kind = rules[index].kind
             st.markdown(f"**{RULES[kind].label}**")
+            if draft.id != STARTER.id and draft.revision != 0 and criterion_origins(st, draft)[index] is not None:
+                st.caption("Applying changes immediately saves this criterion to the shared suite.")
+            else:
+                st.caption("Changes to this draft require a named suite save.")
         if kind != "custom":
             st.session_state.pop("preparation_preview", None)
         if kind in EXAMPLES:
@@ -843,20 +887,16 @@ def rule_editor(st, draft, dataset, store):
         if apply_requested and not error_message:
             if removed_prints:
                 st.session_state["criterion_notice"] = "Debug print() statements were removed from the criterion."
-            if adding:
-                try:
+            try:
+                if adding:
                     add_criterion(st, draft, checked, store)
-                except ValueError as error:
-                    # The editor stays open and no draft state has changed.
-                    st.session_state.pop("criterion_notice", None)
-                    with notice.container():
-                        st.error(str(error))
-            elif checked != rules[index]:
-                rules[index] = checked
-                commit_draft(st, draft, rules, index)
-            else:
-                dismiss_editor(st)
-                st.rerun()
+                else:
+                    change_criterion(st, draft, index, checked, store)
+            except ValueError as error:
+                # The editor stays open and no draft state has changed.
+                st.session_state.pop("criterion_notice", None)
+                with notice.container():
+                    st.error(str(error))
         if apply_requested and error_message:
             with notice.container():
                 if kind == "custom":
