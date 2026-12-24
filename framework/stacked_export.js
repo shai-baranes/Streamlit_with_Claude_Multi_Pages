@@ -1,4 +1,39 @@
 // Source rows stay in the file once. Views and pages refer back to those rows.
+function stackedSignalChanged(row, previous, col) {
+  if (!previous) return false;
+  const current = row[col], prior = previous[col];
+  if (current == null || prior == null) return (current == null) !== (prior == null);
+  return current !== prior;
+}
+
+function stackedRoundedMilliseconds(later, earlier) {
+  // Use the same half-millisecond rounding as the live grid.
+  const errorMs = (Math.abs(later) + Math.abs(earlier)) * Number.EPSILON * 1000;
+  return Math.floor((later - earlier) * 1000 + errorMs + 0.5);
+}
+
+function buildStackedEvents(ordered, selected, compared, mode, time, origin) {
+  const events = [];
+  if (!selected.length) return events;
+  let previous = null;
+  let previousTime = NaN;
+  for (const row of ordered) {
+    // The export carries the normalized CSV cells as JSON nulls.
+    // Filter before comparison so blank gaps cannot create false changes.
+    if (mode !== "Full" && selected.every(col => row[col] == null)) continue;
+    const prior = previous;
+    previous = row;
+    if (mode !== "Full" && prior && !compared.some(col => stackedSignalChanged(row, prior, col))) continue;
+    const seconds = row[time];
+    const elapsedMs = stackedRoundedMilliseconds(seconds, origin);
+    const elapsed = elapsedMs === 0 ? "0" : (elapsedMs / 1000).toFixed(3);
+    const delta = events.length ? stackedRoundedMilliseconds(seconds, previousTime) : "-";
+    events.push({row, previous: prior, elapsed, delta});
+    previousTime = seconds;
+  }
+  return events;
+}
+
 function renderStacked({parentElement: root, data}) {
   const {columns, rows, pageSize, timeColumn, origin, viewModes, presetNameLimit} = data;
   const offsets = new Map(columns.map((name, i) => [name, i + 1]));
@@ -6,7 +41,6 @@ function renderStacked({parentElement: root, data}) {
   const timingHeaders = ["Seconds elapsed", "Dt [ms]"];
   const fields = columns.filter(name => ![timeColumn, ...timingHeaders, "_source_row"].includes(name));
   const availableFields = new Set(fields);
-  const nullable = new Set(data.nullable);
   const ordered = rows.filter(row => Number.isFinite(row[time])).sort((a, b) => a[time] - b[time]);
   const originalPayload = root.querySelector('script[type="application/json"]');
   const reportDetails = root.querySelector(".stacked-report-details");
@@ -80,32 +114,12 @@ function renderStacked({parentElement: root, data}) {
     ].filter(Boolean).join(". ");
   }
 
-  function roundedMilliseconds(later, earlier) {
-    // Use the same half-millisecond rounding as the live grid.
-    const errorMs = (Math.abs(later) + Math.abs(earlier)) * Number.EPSILON * 1000;
-    return Math.floor((later - earlier) * 1000 + errorMs + 0.5);
-  }
-
-  function signalChanged(row, index, col) {
-    const previous = index ? ordered[index - 1][col] : null;
-    if (row[col] == null || previous == null) return !nullable.has(col);
-    return row[col] !== previous;
-  }
-
   function rebuildEvents() {
-    events = [];
+    const selected = view.selected.map(name => offsets.get(name));
     const compared = (view.mode === "Stacked by Left" ? view.selected.slice(0, 1)
       : view.selected.filter(name => !view.exclusions.includes(name))).map(name => offsets.get(name));
-    let previousTime = NaN;
-    if (view.selected.length) ordered.forEach((row, index) => {
-      if (view.mode !== "Full" && !compared.some(col => signalChanged(row, index, col))) return;
-      const seconds = row[time];
-      const elapsedMs = roundedMilliseconds(seconds, origin);
-      const elapsed = elapsedMs === 0 ? "0" : (elapsedMs / 1000).toFixed(3);
-      const delta = events.length ? roundedMilliseconds(seconds, previousTime) : "-";
-      events.push({row, index, elapsed, delta});
-      previousTime = seconds;
-    });
+    events = buildStackedEvents(ordered, selected, compared.length ? compared : selected.slice(0, 1),
+      view.mode, time, origin);
     const index = events.findIndex(event => event.row[0] === source);
     if (index < 0) source = null;
     page = index < 0 ? 0 : Math.floor(index / pageSize);
@@ -377,8 +391,8 @@ function renderStacked({parentElement: root, data}) {
       node(tr, "td", event.delta);
       view.selected.forEach(name => {
         const col = offsets.get(name);
-        const changed = highlightChanges && event.index > 0 &&
-          !excluded.has(name) && signalChanged(event.row, event.index, col);
+        const changed = highlightChanges && !excluded.has(name) &&
+          stackedSignalChanged(event.row, event.previous, col);
         node(tr, "td", event.row[col], changed ? "stacked-change" : undefined);
       });
     }

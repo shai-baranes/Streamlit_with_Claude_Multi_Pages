@@ -12,11 +12,7 @@ from framework.stacked_presets import MAX_NAME_LENGTH, VIEW_MODES, PresetError, 
 
 
 def payload(frame, state, presets, limit, time_column, seconds, origin):
-    # Nullable extension arrays propagate NA through pandas ne/shift. In a
-    # selection mask (and any(axis=1)) that comparison contributes no change.
-    nullable = [i + 1 for i, dtype in enumerate(frame.dtypes)
-                if getattr(dtype, "na_value", None) is pd.NA]
-    settings = dict(columns=list(frame), nullable=nullable, selected=state["selected_columns_ordered"],
+    settings = dict(columns=list(frame), selected=state["selected_columns_ordered"],
                     mode=state["view_mode"], exclusions=state["stacked_exclusion_cols"],
                     active=state.get("active_preset_id"), source=state.get("selected_source_row"),
                     presets=[asdict(p) for p in presets], pageSize=MAX_PREVIEW, svgLimitBytes=limit,

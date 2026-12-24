@@ -1,5 +1,9 @@
 import json
 import re
+import shutil
+import subprocess
+
+import pytest
 from pathlib import Path
 
 import pandas as pd
@@ -86,15 +90,19 @@ def test_stacked_by_all_highlights_only_event_signals_on_each_page(monkeypatch):
     next(w for w in app.selectbox if w.label == "View mode").set_value("Stacked by All").run()
     next(w for w in app.multiselect if w.label == "Exclusion rule").set_value(["Excluded"]).run()
     frame, options = grids[-1]
-    assert frame["_source_row"].tolist() == ["0", "2"]
-    assert options["context"]["stackedChanges"] == {"0": "00", "2": "01"}
+    assert frame["_source_row"].tolist() == ["0", "1"]
+    assert options["context"]["stackedChanges"] == {"0": "00", "1": "04"}
     assert {col["field"] for col in options["columnDefs"] if "cellClassRules" in col} == {
         "A", "B", "Float", "Nullable"
     }
     next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
     frame, options = grids[-1]
+    assert frame["_source_row"].tolist() == ["2", "3"]
+    assert options["context"]["stackedChanges"] == {"2": "01", "3": "04"}
+    next(w for w in app.number_input if w.label == "Grid page").set_value(3).run()
+    frame, options = grids[-1]
     assert frame["_source_row"].tolist() == ["4", "5"]
-    assert frame["Dt [ms]"].tolist() == ["10", "10"]
+    assert frame["Dt [ms]"].tolist() == ["0", "10"]
     assert options["context"]["stackedChanges"] == {"4": "03", "5": "08"}
 
     next(w for w in app.selectbox if w.label == "View mode").set_value("Full").run()
@@ -205,3 +213,108 @@ def test_column_moves_commit_only_a_complete_order_and_confirm_the_left_anchor(m
     assert chooser().value == ["B", "A"]
     assert any("Visible rows: 3 / 3" in item.value for item in app.caption)
     assert not app.exception
+
+
+@pytest.fixture(params=["\n", "\r\n"], ids=["LF", "CRLF"])
+def blank_signal_dataset(tmp_path, request):
+    source = tmp_path / "blank-signals.csv"
+    rows = [
+        "% Time,Reading,State,Hidden",
+        "0,,,",             # valid time alone, before baseline
+        "1,10,ON,other",
+        "2,,,",             # delimiter-only signals
+        "3, ,  ,other",     # whitespace, but non-displayed data
+        "4,10,ON,other",    # same as previous usable row
+        "5,,ON,other",      # genuinely partial change (real -> null)
+        "6, ,ON,other",     # same partial row
+        "7,10,ON,other",    # null -> real
+        "8,10,OFF,other",   # non-anchor change
+        "9,,,",             # blank gap
+        "10,0,OFF,other",   # zero is a value, not a blank
+        ",,,",              # invalid time remains omitted in every mode
+    ]
+    raw = (request.param.join(rows) + request.param).encode("utf-8")
+    source.write_bytes(raw)
+    return data.load_dataset(source, source.name, ["Reading", "State", "Hidden"]), raw
+
+
+def test_blank_signal_rows_are_skipped_before_stacking_but_kept_in_full(blank_signal_dataset, monkeypatch):
+    active, raw = blank_signal_dataset
+    before = active.frame.copy(deep=True)
+    grids = []
+
+    def capture(frame, **kwargs):
+        grids.append((frame.copy(), kwargs["gridOptions"]))
+        return {"data": frame}
+
+    monkeypatch.setattr(grid, "original_aggrid", capture)
+    app = AppTest.from_file(str(PAGE), default_timeout=10)
+    app.session_state["dataset"] = active
+    app.session_state["df_full"] = active.frame
+    app.run()
+    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(
+        ["Reading", "State"]
+    ).run()
+    for mode, ids, deltas in [
+        ("Stacked by Left", ["1", "5", "7", "10"], ["-", "4000", "2000", "3000"]),
+        ("Stacked by All", ["1", "5", "7", "8", "10"], ["-", "4000", "2000", "1000", "2000"]),
+        ("Full", [str(i) for i in range(11)], ["-"] + ["1000"] * 10),
+    ]:
+        next(w for w in app.selectbox if w.label == "View mode").select(mode).run()
+        frame, options = grids[-1]
+        assert frame["_source_row"].tolist() == ids
+        assert frame["Dt [ms]"].tolist() == deltas
+        if mode == "Stacked by All":
+            assert options["context"]["stackedChanges"] == {
+                "1": "00", "5": "01", "7": "01", "8": "02", "10": "01",
+            }
+        assert not app.exception
+    assert active.source.read_bytes() == raw
+    pd.testing.assert_frame_equal(active.frame, before)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="JavaScript runtime unavailable")
+def test_offline_stacked_events_match_null_rules(blank_signal_dataset):
+    active, _ = blank_signal_dataset
+    frame = active.frame
+    seconds = data.numeric_elapsed_seconds(frame["% Time"])
+    state = {"selected_columns_ordered": ["Reading", "State"], "view_mode": "Stacked by All",
+             "stacked_exclusion_cols": []}
+    payload = stacked_export.payload(frame, state, [], 100000, "% Time", seconds, 0.0)
+    script = (PAGE.parents[1] / "framework" / "stacked_export.js").read_text(encoding="utf-8") + """
+    const d = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const time = d.columns.length + 1;
+    const ordered = d.rows.filter(row => Number.isFinite(row[time])).sort((a,b) => a[time]-b[time]);
+    const selected = d.selected.map(name => d.columns.indexOf(name) + 1);
+    const modes = ["Stacked by Left", "Stacked by All", "Full"];
+    console.log(JSON.stringify(modes.map(mode => buildStackedEvents(
+      ordered, selected, mode === "Stacked by Left" ? selected.slice(0,1) : selected, mode, time, d.origin
+    ).map(event => ({id: event.row[0], dt: event.delta, changed: selected.map(col =>
+      stackedSignalChanged(event.row, event.previous, col))})))));
+    """
+    result = subprocess.run(["node", "-e", script], input=payload, text=True, capture_output=True, check=True)
+    left, all_, full = json.loads(result.stdout)
+    assert [e["id"] for e in left] == ["1", "5", "7", "10"]
+    assert [e["dt"] for e in left] == ["-", 4000, 2000, 3000]
+    assert [e["id"] for e in all_] == ["1", "5", "7", "8", "10"]
+    assert [e["changed"] for e in all_] == [[False, False], [True, False], [True, False],
+                                             [False, True], [True, False]]
+    assert [e["dt"] for e in all_] == ["-", 4000, 2000, 1000, 2000]
+    assert [e["id"] for e in full] == [str(i) for i in range(11)]
+
+
+def test_all_blank_selected_signals_have_no_stacked_events(monkeypatch):
+    captures = []
+    monkeypatch.setattr(grid, "original_aggrid", lambda frame, **kwargs: captures.append(frame.copy()) or {"data": frame})
+    app = AppTest.from_file(str(PAGE), default_timeout=10)
+    app.session_state["df_full"] = pd.DataFrame({
+        "% Time": [0, 1], "A": pd.array([None, None], dtype="Float64"), "Other": [1, 2],
+    })
+    app.run()
+    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(["A"]).run()
+    for mode in ("Stacked by Left", "Stacked by All"):
+        next(w for w in app.selectbox if w.label == "View mode").select(mode).run()
+        assert not app.exception
+        assert captures[-1].empty
+    next(w for w in app.selectbox if w.label == "View mode").select("Full").run()
+    assert captures[-1]["_source_row"].tolist() == ["0", "1"]

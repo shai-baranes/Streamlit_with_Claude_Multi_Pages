@@ -168,24 +168,26 @@ def build_view_cached(
     change_bits = None
     if view_mode == "Full":
         out = df
-    elif view_mode == "Stacked by Left":
-        mask = df[anchor_col].ne(df[anchor_col].shift())
-        out = df.loc[mask]
-    elif view_mode == "Stacked by All":
-        compared = df.loc[:, list(compare_cols)]
-        changed = compared.ne(compared.shift())
-        del compared
+    elif view_mode in {"Stacked by Left", "Stacked by All"}:
+        # The CSV loader already normalizes whitespace-only cells to null.
+        # Omit all-empty displayed signal rows before comparing consecutive
+        # usable records; a timestamp alone is not a signal event.
+        df = df.loc[df.notna().any(axis=1)]
+        compared = df.loc[:, [anchor_col] if view_mode == "Stacked by Left" else list(compare_cols)]
+        previous = compared.shift()
+        # Two missing values are equal regardless of pandas dtype; transitions
+        # between a real value and a missing value still count on partial rows.
+        changed = ~(compared.eq(previous).fillna(False) | (compared.isna() & previous.isna()))
+        del compared, previous
+        if len(changed):
+            changed.iloc[0] = False  # Baseline, not a highlighted change.
         mask = changed.any(axis=1)
-        # Reuse the event comparison and keep one bit per participating signal.
-        # The first chronological reading is a baseline, even if the mask includes it.
-        if all(dtype == np.dtype(bool) for dtype in changed.dtypes):
-            flags = changed.to_numpy()
-        else:
-            flags = changed.to_numpy(dtype=bool, na_value=False)
-        bits = np.packbits(flags, axis=1, bitorder="little")
-        del changed, flags
-        bits[:1] = 0
-        change_bits = bits[mask.to_numpy(dtype=bool)]
+        if len(mask):
+            mask.iloc[0] = True
+        if view_mode == "Stacked by All":
+            # Keep one bit per participating signal for the visible grid/SVG.
+            bits = np.packbits(changed.to_numpy(dtype=bool), axis=1, bitorder="little")
+            change_bits = bits[mask.to_numpy(dtype=bool)]
         out = df.loc[mask]
     else:
         raise ValueError(f"Unsupported view mode: {view_mode}")

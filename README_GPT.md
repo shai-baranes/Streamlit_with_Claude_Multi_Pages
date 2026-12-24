@@ -1216,6 +1216,12 @@ The pinned **Dt [ms]** column shows the gap between consecutive displayed
 events, with a dash on the first event. Both columns display millisecond
 resolution. Timestamp precision is retained during subtraction. Events stay
 in chronological order and rows without a valid reading are omitted.
+In **Stacked by Left** and **Stacked by All**, records with no values in any
+displayed signal are skipped before change detection, even if their timestamps
+are valid. Consecutive nulls are unchanged; a change between a real value and
+null on a partially populated record remains a change. The first usable row
+is a baseline. **Full** mode keeps all records with valid timestamps. The same
+rules apply in newly exported offline HTML reports; the original CSV is unchanged.
 
 To save a vector image from the live page, choose **Prepare SVG export** and
 then **Download SVG**. `Stacked-Values.svg` includes the header and all rows
