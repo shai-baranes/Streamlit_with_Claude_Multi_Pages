@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
+import time
 from threading import Event, Thread
 from types import SimpleNamespace
 
@@ -31,6 +32,17 @@ def test_batch_flag_requires_source_and_is_forwarded(tmp_path, monkeypatch):
     assert calls[0][-4:] == ["--", "--csv_file", str(source), "--export-pages-html"]
 
 
+def test_direct_export_preserves_positional_csv_after_flag(tmp_path, monkeypatch):
+    source = tmp_path / "data.csv"
+    source.touch()
+    monkeypatch.setattr(sys, "argv", ["Load CSV.py", "--export-pages-html", str(source), "--load-all"])
+    options = startup_csv_options()
+    assert options.path == source and options.export_pages_html and options.export_parent is None
+    monkeypatch.setattr(sys, "argv", ["Load CSV.py", "--export-pages-html", "./reports"])
+    with pytest.raises(ValueError, match="requires a startup CSV"):
+        startup_csv_options()
+
+
 @pytest.mark.parametrize("args", [
     ("dashboard_server.py", "--csv_file", "PATH", "--all-columns"),
     ("Load CSV.py", "PATH", "--load-all"),
@@ -43,7 +55,8 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
     monkeypatch.setattr(sys, "argv", [*(str(source) if arg == "PATH" else arg for arg in args),
                                      "--export-pages-html"])
     calls = []
-    monkeypatch.setattr(batch_html, "start_batch", lambda path, dataset: calls.append((path, dataset)))
+    monkeypatch.setattr(batch_html, "start_batch",
+                        lambda path, dataset, *, export_parent: calls.append((path, dataset, export_parent)))
     app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
     if args == ("Load CSV.py", "PATH"):
         assert not calls
@@ -53,6 +66,7 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
         assert calls[0][1].frame.Seconds.tolist() == [1, 2]
     assert not app.exception and len(calls) == 1
     assert calls[0][0] == source
+    assert calls[0][2] is None
     assert list(calls[0][1].frame) == ["Seconds", "Other"]
     app.run()
     app.file_uploader[0].set_value((source.name, b"Seconds,Other\n4,new\n", "text/csv")).run()
@@ -61,13 +75,60 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
     assert app.session_state["dataset"].frame.Seconds.tolist() == [4]
 
 
+@pytest.mark.parametrize("mode", ["default", "relative", "absolute"])
+def test_direct_export_parent(tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    monkeypatch.setattr(batch_html, "_claimed", False)
+    source = tmp_path / "input" / "data.csv"
+    source.parent.mkdir()
+    source.write_text("Seconds\n1\n2\n")
+    parent = source.parent if mode == "default" else tmp_path / "my reports" / "today"
+    args = ["Load CSV.py", "--csv_file", str(source), "--export-pages-html"]
+    if mode == "relative":
+        args.append(str(parent.relative_to(tmp_path)))
+    elif mode == "absolute":
+        args.append(str(parent))
+        (parent / "streamlit_pages").mkdir(parents=True)
+    monkeypatch.setattr(sys, "argv", args)
+    # Run a small real export with the worker's usual app directory.
+    monkeypatch.setattr(batch_html, "discover_pages", lambda _: [ROOT / "pages" / "0_🔧_Engineering_Explorer.py"])
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    job = app.session_state["home:batch-job"]
+    assert job.folder == parent / ("streamlit_pages_2" if mode == "absolute" else "streamlit_pages")
+    assert str(job.folder) in [item.value for item in app.text]
+    if mode != "default":
+        assert not (source.parent / "streamlit_pages").exists()
+    deadline = time.monotonic() + 30
+    while not job.done and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert job.done and not job.error
+    assert "HTML batch complete" in (job.folder / "summary.txt").read_text(encoding="utf-8")
+    assert list(job.folder.glob("*.html"))
+
+
+def test_export_parent_is_a_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    monkeypatch.setattr(batch_html, "_claimed", False)
+    source = tmp_path / "data.csv"
+    source.write_text("Seconds\n1\n2\n")
+    parent = tmp_path / "reports"
+    parent.write_text("existing")
+    monkeypatch.setattr(sys, "argv", ["Load CSV.py", "--csv_file", str(source),
+                                     "--export-pages-html", str(parent)])
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    assert not app.exception and len(app.session_state["dataset"].frame) == 2
+    assert str(parent) in app.error[0].value
+    assert parent.read_text() == "existing" and not (tmp_path / "streamlit_pages").exists()
+
+
 def test_replacement_before_first_apply_cannot_start_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(data, "ROOT", tmp_path / "private")
     source = tmp_path / "startup.csv"
     source.write_text("Seconds\n0\n1\n")
     monkeypatch.setattr(sys, "argv", ["Load CSV.py", str(source), "--export-pages-html"])
 
-    def unexpected(*args):
+    def unexpected(*args, **kwargs):
         pytest.fail("The replacement upload claimed the startup batch")
 
     monkeypatch.setattr(batch_html, "start_batch", unexpected)

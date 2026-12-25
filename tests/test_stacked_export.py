@@ -17,7 +17,7 @@ from framework.stacked_presets import Preset
 PAGE = Path(__file__).resolve().parents[1] / "pages" / "2_📚_Stacked_Values.py"
 
 
-def test_stacked_snapshot_retry_and_session_isolation(monkeypatch):
+def test_stacked_snapshot_retry_and_session_isolation(monkeypatch, tmp_path, operational_report):
     documents = []
     render = HtmlReport.document
 
@@ -29,10 +29,16 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch):
     preset = Preset("p", 1, "Signals", (field, "unloaded"), (), None)
     monkeypatch.setattr(HtmlReport, "document", capture)
     monkeypatch.setattr(stacked_export.PresetStore, "list", lambda self: [preset])
-    for label in ("alpha", "beta"):
+    stamp, entries = operational_report
+    for label, preamble in (("alpha", stamp), ("beta", "")):
         app = AppTest.from_file(str(PAGE))
-        app.session_state["df_full"] = pd.DataFrame({
+        frame = pd.DataFrame({
             "% Time": ["1.5", "0.5", "0.5"], field: [label, label, None], "hidden": [3, 2, 1]})
+        source = tmp_path / f"{label}.csv"
+        source.write_text(preamble + frame.to_csv(index=False), encoding="utf-8")
+        dataset = data.load_dataset(source, source.name, list(frame))
+        app.session_state["dataset"] = dataset
+        app.session_state["df_full"] = dataset.frame
         app.run()
         next(w for w in app.multiselect if w.label == "Select columns to display").set_value([field]).run()
         assert not app.download_button
@@ -50,18 +56,28 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch):
         assert app.download_button
         html = documents[-1]
         assert "Plotly.newPlot" not in html and field not in html
-        assert html.count('class="stacked-report-details"') == 1
+        header = html.split("<body>")[1].split('<section class="report-chart"')[0]
+        assert header.startswith("<h1>📚 Stacked Values</h1>")
+        assert '<details' not in header and 'class="report-version"' in header
+        if preamble:
+            assert html.count('<aside class="csv-metadata">') == 1
+            assert re.findall(r"<li>(.*?)</li>", header) == list(entries)
+            assert header.index("</aside>") < header.index('class="report-version"')
+        else:
+            assert '<aside class="csv-metadata">' not in html
+        assert 'class="stacked-report-details"' not in html
         assert html.count('class="report-version"') == 1
         assert html.count('<script type="application/json">') == 1
         assert "Download updated HTML" in html
         assert '"Download SVG", downloadSvg' in html
         assert "Stacked-Values.svg" in html and "image/svg+xml" in html
-        data = json.loads(re.search(r'<script type="application/json">(.*?)</script>', html)[1])
-        assert data["svgLimitBytes"] == 32 * 1024**2
-        assert data["selected"] == [field] and data["source"] == "1"
-        assert data["timeColumn"] == "% Time" and data["origin"] == 0.5
-        assert data["rows"][0] == ["0", "1.5", label, 3, 1.5]
-        assert data["presets"][0]["id"] == "p"
+        payload = json.loads(re.search(r'<script type="application/json">(.*?)</script>', html)[1])
+        assert payload["svgLimitBytes"] == 32 * 1024**2
+        assert payload["selected"] == [field] and payload["source"] == "1"
+        assert payload["timeColumn"] == "% Time" and payload["origin"] == 0.5
+        # The CSV loader adds Seconds elapsed before the export's raw time value.
+        assert payload["rows"][0] == ["0", "1.5", label, 3, 1.0, 1.5]
+        assert payload["presets"][0]["id"] == "p"
     assert "alpha" not in documents[-1]
 
 

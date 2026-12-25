@@ -36,14 +36,17 @@ def export_stacked_table(report, frame, state, time_column, seconds, origin):
 
     try:
         asset = Path(__file__)
-        # Keep the original filter and metadata markup in the downloadable document.
-        detail_tags = ('<aside class="csv-metadata">', '<p class="report-version">', '<p class="setting">')
-        details = [block for block in report.blocks if block.startswith(detail_tags)]
-        html = '<details class="stacked-report-details"><summary>Report details</summary>' + "".join(details) + "</details>"
+        # The shared exporter adds metadata and version before the page emits its title.
+        report.blocks.sort(key=lambda block: not block.startswith("<h1>"))
+        settings = [block for block in report.blocks if block.startswith('<p class="setting">')]
+        html = ""
+        if settings:
+            html = ('<details class="stacked-report-details"><summary>Report details</summary>'
+                    + "".join(settings) + "</details>")
+            report.blocks[:] = [block for block in report.blocks if not block.startswith('<p class="setting">')]
         report.component("renderStacked", build, html=html,
                          css=asset.with_suffix(".css").read_text(encoding="utf8"),
                          js=asset.with_suffix(".js").read_text(encoding="utf8"))
-        report.blocks[:] = [block for block in report.blocks if not block.startswith(detail_tags)]
     except InteractiveExportTooLarge:
         report.error = ("Interactive HTML exceeds the configured size limit. "
                         "Narrow the filters or load fewer columns and export again.")

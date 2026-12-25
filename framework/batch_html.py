@@ -81,7 +81,7 @@ class BatchJob:
     error: str | None = None
 
 
-def start_batch(source, dataset):
+def start_batch(source, dataset, *, export_parent=None):
     """Pin the imported source before returning control to the dashboard."""
     from utils import application_version_caption
 
@@ -94,7 +94,12 @@ def start_batch(source, dataset):
     stream = None
     try:
         stream = dataset.source.open("rb")
-        folder = job.folder = reserve_output(source.parent)
+        parent = source.parent
+        if export_parent is not None:
+            # The worker runs from APP_ROOT, which may differ from the launch directory.
+            parent = export_parent.expanduser().absolute()
+            parent.mkdir(parents=True, exist_ok=True)
+        folder = job.folder = reserve_output(parent)
         # Snapshot the committed metadata so every checkpoint uses the same entries.
         header = getattr(dataset, "header", None)
         settings = {

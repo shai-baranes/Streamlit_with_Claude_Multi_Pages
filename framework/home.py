@@ -281,7 +281,7 @@ def render():
         if active is not None and active.source == st.session_state.get('home:batch-source'):
             from framework.batch_html import start_batch
 
-            job = start_batch(cli_options.path, active)
+            job = start_batch(cli_options.path, active, export_parent=cli_options.export_parent)
             if job is not None:
                 st.session_state['home:batch-job'] = job
             st.session_state.pop('home:batch-source')

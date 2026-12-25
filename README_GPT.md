@@ -838,7 +838,7 @@ Application arguments must follow Streamlit's `--` separator:
 | `CSV_PATH` | None | Stage privately and wait for Apply columns. |
 | `--csv_file PATH` | None | Auto-apply always-loaded columns and the full available time interval. The form stays visible. |
 | `--all-columns` | Off | Treat every column in each CSV as always loaded, with normal time filtering and Apply behavior. |
-| `--export-pages-html` | Off | Pass after Streamlit's `--` with a startup CSV. Export supported pages once after successful import into `streamlit_pages` beside the CSV. |
+| `--export-pages-html [PARENT]` | Off | Export supported pages once after the startup CSV imports successfully. Create `streamlit_pages` under PARENT or, by default, beside the CSV. |
 | `--parquet true\|false` | `false` | Initial session checkbox/cache setting; accepted case-insensitively. |
 | `--load-all` | Off | Requires positional CSV_PATH; loads every row and column and hides the projection form for that source. Cannot be combined with --csv_file and is not a run_server.py option. |
 
@@ -850,7 +850,19 @@ loading every row of the positional startup file.
 ```sh
 python run_server.py --csv_file "/absolute/path/to/file.csv" --export-pages-html
 streamlit run "Load CSV.py" -- --csv_file "/absolute/path/to/file.csv" --export-pages-html
+streamlit run "Load CSV.py" -- --csv_file "./synthetic_sales_data.csv" --export-pages-html "./reports"
 ```
+
+For direct Streamlit launches, the optional path names the parent folder.
+The last example creates `./reports/streamlit_pages/` under the directory
+where you launched Streamlit. You can also supply an absolute path.
+Quote paths with spaces. The app creates missing parent folders when export
+starts. If it cannot write there, the dashboard shows the export error
+and keeps the imported CSV available.
+
+With the flag alone, both launch methods save reports beside the original CSV.
+Each launch uses the first available folder name, starting with `streamlit_pages`,
+then `streamlit_pages_2`, `streamlit_pages_3`, and so on.
 
 The batch starts once per launch after the first successful import of the
 startup CSV. With a positional path, select columns and a time interval,
@@ -861,8 +873,7 @@ launches with `--load-all` import the entire file.
 The dashboard stays available while reports export in the background. The
 initiating session shows the folder and progress. Reports use the imported
 columns and interval with fresh page settings. The host account needs write
-permission beside the original CSV. Each launch creates `streamlit_pages`
-or the next available numbered folder such as `streamlit_pages_2`.
+permission in the chosen parent folder.
 Open `summary.txt` for the Flight-story version, CSV metadata, counts, and
 the outcome of each page, including skips and failures. Pages that exceed
 the configured interactive export limit appear as failures. The completed
@@ -874,7 +885,7 @@ HTML files can be opened offline.
 
 ```text
 python run_server.py [CSV_PATH | --csv_file PATH] [--export-pages-html] [--all-columns] [--parquet true|false] [--debug] [--sample] [--admin] [--admin-port PORT] [--port PORT] [--address ADDRESS]
-streamlit run "Load CSV.py" -- [CSV_PATH | --csv_file PATH] [--export-pages-html] [other app options]
+streamlit run "Load CSV.py" -- [CSV_PATH | --csv_file PATH] [--export-pages-html [PARENT]] [other app options]
 ```
 
 Mac/Linux examples:
@@ -1249,8 +1260,10 @@ another editable file. Open that copy directly in a browser to keep working
 offline. Preset changes are saved with the report copy. The live dashboard has
 its own shared library.
 
-Select an event to see its original source values. **Report details** shows
-the metadata and sidebar filters applied at export. The file contains all
+Select an event to see its original source values. The exported Stacked Values
+report shows CSV metadata, when available, and the application version below
+the title. Open **Report details** below the table to see any sidebar filters
+applied at export. The file contains all
 loaded fields for those filtered rows, including columns hidden in the live
 table. The encoded interactive payload is limited to
 32 MiB by default (DASHBOARD_MAX_INTERACTIVE_EXPORT_MB). Narrow the filters or

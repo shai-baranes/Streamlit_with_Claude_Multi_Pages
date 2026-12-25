@@ -161,7 +161,7 @@ function renderStacked({parentElement: root, data}) {
     const savedRoot = copy.querySelector('[data-renderer="renderStacked"]');
     // Rebuild all interactive controls when the copy opens. Keep one payload and the original report details.
     savedRoot.querySelector(".stacked-ui").remove();
-    savedRoot.querySelector(".stacked-report-details").removeAttribute("open");
+    savedRoot.querySelector(".stacked-report-details")?.removeAttribute("open");
     savedRoot.querySelector('script[type="application/json"]').textContent =
       JSON.stringify(saved).replace(/</g, "\\u003c");
     saveFile(new Blob(["<!doctype html>\n", copy.outerHTML], {type: "text/html;charset=utf-8"}),

@@ -123,7 +123,6 @@ body:has([data-renderer="renderStacked"]) > h1 {
 }
 .stacked-source-details dd {margin: 0}
 .stacked-source-details dt {color: var(--stacked-muted)}
-.stacked-report-details :is(.csv-metadata, .report-version) {margin: .55rem 0}
 
 .stacked-editor {
   width: min(47rem, calc(100% - 1.25rem));
