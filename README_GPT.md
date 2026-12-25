@@ -862,10 +862,15 @@ the button appears above the preview.
   the reports inside it. When you drag a CSV into a supported desktop browser
   such as Edge or Chrome, the picker can suggest its original folder. You can
   confirm the suggestion or choose another folder. Cancel to stop before export.
-- **ZIP download.** Use **Download reports as ZIP** after export if the browser
-  lacks folder access, including over a plain HTTP LAN connection. The picker
-  requires a supported browser on localhost or HTTPS. The ZIP contains the
-  `streamlit_pages` folder with the saved HTML files and `summary.txt`.
+- **Safari on the same Mac.** Open the dashboard through `localhost` or
+  `127.0.0.1`. After dragging or browsing for a CSV, click **Apply columns**
+  and then **Export pages as HTML**. Safari hides the upload's original path.
+  Choose the CSV's folder in the macOS dialog to create `streamlit_pages`
+  beside the file. Cancelling leaves any previous export intact.
+- **ZIP download.** If no folder chooser is available, use **Download reports
+  as ZIP** after export. This applies to Safari on a remote dashboard and
+  browsers on a plain HTTP LAN connection. The ZIP contains `streamlit_pages`
+  with the saved HTML files and `summary.txt`.
 
 Each click starts a new background export once the previous job finishes.
 Existing folders keep their contents. The app uses the next available name

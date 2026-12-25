@@ -2,12 +2,61 @@
 from base64 import b64encode
 from functools import partial
 from pathlib import Path
+import re
 import shutil
+import subprocess
+import sys
 from tempfile import TemporaryFile
 from uuid import uuid4
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import streamlit as st
+
+
+def _local_mac():
+    """Only a browser connected directly to this Mac may prompt its desktop."""
+    if sys.platform != "darwin":
+        return False
+    from streamlit import runtime
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    # st.context.ip_address maps both loopback and missing connections to None.
+    ctx = get_script_run_ctx()
+    client = runtime.get_instance().get_client(ctx.session_id) if ctx and runtime.exists() else None
+    connection = client.client_context if client else None
+    if not connection or connection.remote_ip not in ("127.0.0.1", "::1"):
+        return False
+    headers = st.context.headers
+    host = headers.get("Host", "")
+    return (bool(re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?", host))
+            and headers.get("Origin") in (f"http://{host}", f"https://{host}")
+            and not any(key in headers for key in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host")))
+
+
+def _choose_mac_folder(name):
+    # The CSV name is a display-only argument. Only the native dialog supplies a path.
+    script = """
+    on run argv
+        activate
+        try
+            set promptText to "Choose the folder containing " & (item 1 of argv) & " to save streamlit_pages there."
+            return POSIX path of (choose folder with prompt promptText)
+        on error number -128
+            return ""
+        end try
+    end run
+    """
+    result = subprocess.run(
+        ["/usr/bin/osascript", "-", name], input=script, capture_output=True,
+        encoding="utf-8", check=True, timeout=120,
+    )
+    selected = result.stdout.removesuffix("\n")
+    if not selected:
+        return None
+    folder = Path(selected)
+    if not folder.is_absolute() or not folder.is_dir():
+        raise OSError("The selected folder is unavailable.")
+    return folder
 
 
 def _reports(folder):
@@ -75,6 +124,7 @@ def export_controls(active, path, uploaded, upload_failed):
     ready = active is not None and active.source == path and not upload_failed
     origin = state.get("home:export-origin")
     local = origin is not None and origin[0] == path
+    mac_picker = ready and not local and bool(state.get("upload_id")) and _local_mac()
     # A staged delivery belongs to a single successful import. A job in flight
     # owns its files until the worker exits, even while another CSV is pending.
     if job and job.private and job.done and (not active or active.version != job.version):
@@ -86,16 +136,32 @@ def export_controls(active, path, uploaded, upload_failed):
     if local and ready and st.button("Export pages as HTML", key="home:export-local", disabled=busy):
         request = {"version": active.version}
 
-    if ready and not busy and request and request.get("version") == active.version:
+    start = ready and not busy and request and request.get("version") == active.version
+    source, parent = origin[1:] if local else (path, None)
+    dialog_id = None
+    if start and mac_picker and request.get("macPicker") is True:
+        # Even successive cancellations must refresh the disabled component button.
+        dialog_id = uuid4().hex
+        try:
+            with st.spinner("Choose the CSV folder in the macOS dialog."):
+                parent = _choose_mac_folder(active.name)
+            # Cancellation must also leave any previously completed export intact.
+            start = parent is not None
+        except subprocess.TimeoutExpired:
+            st.info("Folder selection timed out. Click Export pages as HTML to try again.")
+            start = False
+        except (OSError, subprocess.CalledProcessError):
+            st.warning("macOS could not open the folder chooser. The reports will be available as a ZIP.")
+
+    if start:
         from framework.batch_html import start_export
 
         if job and job.private:
             _discard(job)
-        # Uploaded files live under the current session's private directory.
-        source, parent = origin[1:] if local else (active.source, None)
+        # Only browser delivery needs a temporary copy under the session directory.
         job = start_export(source, active, export_parent=parent)
         state["home:batch-job"] = job
-        job.private = not local
+        job.private = not local and parent is None
         if job.private and request.get("folder"):
             job.transfer_id = uuid4().hex
         busy = not job.done
@@ -107,6 +173,7 @@ def export_controls(active, path, uploaded, upload_failed):
     # Mount even on an empty page so the browser can capture the first drop.
     _browser_button(dict(
         session=state.session_id, visible=bool(path and not (local and ready)), disabled=busy or not ready,
+        macPicker=mac_picker, dialogId=dialog_id,
         version=active.version if ready else None, upload=state.get("upload_id"),
         name=uploaded.name if uploaded else None, size=uploaded.size if uploaded else None,
         job=job.transfer_id if deliver else None, failed=bool(current and job.error),

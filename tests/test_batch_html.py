@@ -138,6 +138,101 @@ def test_upload_export_replaces_startup_destination_and_is_private(tmp_path, mon
     assert not job.folder.exists()
 
 
+@pytest.mark.parametrize("address, host, origin, forwarded, allowed", [
+    ("::1", "localhost:8501", "http://localhost:8501", False, True),
+    ("127.0.0.1", "127.0.0.1:8503", "http://127.0.0.1:8503", False, True),
+    ("10.0.0.1", "localhost:8501", "http://localhost:8501", False, False),
+    (None, "localhost:8501", "http://localhost:8501", False, False),
+    ("::1", "localhost:8501", "http://localhost:8501", True, False),
+    ("::1", "localhost:8501", "https://example.org", False, False),
+    ("::1", "localhost.example.org", "https://localhost.example.org", False, False),
+])
+def test_mac_dialog_requires_direct_local_browser(monkeypatch, address, host, origin, forwarded, allowed):
+    from streamlit import runtime
+    from streamlit.runtime import scriptrunner
+    from framework import page_export
+
+    headers = {"Host": host, "Origin": origin}
+    if forwarded:
+        headers["X-Forwarded-For"] = "10.0.0.1"
+    client = SimpleNamespace(client_context=SimpleNamespace(remote_ip=address))
+    monkeypatch.setattr(page_export, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(page_export, "st", SimpleNamespace(context=SimpleNamespace(headers=headers)))
+    monkeypatch.setattr(scriptrunner, "get_script_run_ctx", lambda: SimpleNamespace(session_id="local"))
+    monkeypatch.setattr(runtime, "exists", lambda: True)
+    monkeypatch.setattr(runtime, "get_instance", lambda: SimpleNamespace(get_client=lambda _: client))
+    assert page_export._local_mac() is allowed
+
+
+def test_mac_upload_export_uses_chooser_and_preserves_previous_on_cancel(tmp_path, monkeypatch):
+    from framework import page_export
+
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    monkeypatch.setattr(page_export, "_local_mac", lambda: True)
+    parent = tmp_path / "CSV files"
+    parent.mkdir()
+    (parent / "streamlit_pages").mkdir()
+    name = 'data "1".csv'
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    app.file_uploader[0].set_value((name, b"Seconds\n1\n2\n", "text/csv")).run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
+    active = app.session_state["dataset"]
+    responses = iter([f"{parent}/\n", "\n", "\n"])
+
+    def choose(command, **kwargs):
+        assert command == ["/usr/bin/osascript", "-", name] and name not in kwargs["input"]
+        return SimpleNamespace(stdout=next(responses))
+
+    def export(source, dataset, *, export_parent):
+        assert source == active.source and dataset.version == active.version
+        folder = batch_html.reserve_output(export_parent)
+        (folder / "summary.txt").write_text("Complete")
+        return batch_html.BatchJob(folder=folder, done=True, version=dataset.version)
+
+    monkeypatch.setattr(page_export.subprocess, "run", choose)
+    monkeypatch.setattr(batch_html, "start_export", export)
+    for _ in range(3):
+        app.session_state["home:export-request"] = {"version": active.version, "macPicker": True}
+        app.run()
+        job = app.session_state["home:batch-job"]
+        assert not app.exception and not app.get("download_button")
+        assert not job.private and job.folder == parent / "streamlit_pages_2"
+        assert str(job.folder) in [item.value for item in app.text]
+    assert next(responses, None) is None
+    app.button[0].click().run()
+    assert (job.folder / "summary.txt").is_file()
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_remote_or_unavailable_mac_chooser_keeps_zip(tmp_path, monkeypatch, local):
+    from framework import page_export
+
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    monkeypatch.setattr(page_export, "_local_mac", lambda: local)
+
+    def unavailable(name):
+        assert local, "Remote browser requested a desktop prompt"
+        raise OSError("No GUI")
+
+    def export(source, dataset, *, export_parent):
+        assert export_parent is None
+        folder = batch_html.reserve_output(source.parent)
+        (folder / "summary.txt").write_text("Complete")
+        return batch_html.BatchJob(folder=folder, done=True, version=dataset.version)
+
+    monkeypatch.setattr(page_export, "_choose_mac_folder", unavailable)
+    monkeypatch.setattr(batch_html, "start_export", export)
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    app.file_uploader[0].set_value(("upload.csv", b"Seconds\n1\n2\n", "text/csv")).run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
+    active = app.session_state["dataset"]
+    app.session_state["home:export-request"] = {"version": active.version, "macPicker": True}
+    app.run()
+    job = app.session_state["home:batch-job"]
+    assert not app.exception and job.private and job.folder.parent == active.source.parent
+    assert app.get("download_button") and bool(app.warning) == local
+
+
 def test_browser_transfer_limits_each_read_and_uses_only_published_reports(tmp_path):
     from framework.page_export import _chunk
     from base64 import b64decode

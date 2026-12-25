@@ -113,13 +113,20 @@ export default function ({parentElement, data, setTriggerValue, setStateValue}) 
     status.textContent = ""
   }
   const picker = window.isSecureContext && typeof window.showDirectoryPicker === "function"
+  // Safari can upload the file but cannot grant access to its containing folder.
+  const macPicker = !picker && data.macPicker
   const transfer = state.transfer
   if (transfer?.complete) status.textContent = transfer.message
   button.hidden = !data.visible
   button.disabled = data.disabled || Boolean(transfer && !transfer.complete)
+  if (!picker) {
+    status.textContent = button.hidden || button.disabled ? "" : macPicker
+      ? "Choose the CSV’s folder in the macOS dialog to save streamlit_pages there."
+      : "Folder access is unavailable here. You can download the reports as a ZIP after export."
+  }
   button.onclick = async () => {
     button.disabled = true
-    status.textContent = ""
+    status.textContent = macPicker ? "Waiting for the macOS folder chooser…" : ""
     let parent
     if (picker) {
       try {
@@ -134,7 +141,7 @@ export default function ({parentElement, data, setTriggerValue, setStateValue}) 
     }
     if (state.version !== data.version || !button.isConnected) return
     state.transfer = parent ? {parent, index: 0, offset: 0} : null
-    setTriggerValue("export", {version: data.version, folder: Boolean(parent)})
+    setTriggerValue("export", {version: data.version, folder: Boolean(parent), macPicker})
   }
 
   const request = cursor => setStateValue("cursor", cursor)
