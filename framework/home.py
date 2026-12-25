@@ -129,6 +129,8 @@ def render():
                         path, header = stage_source(source, st.session_state.session_id)
                     st.session_state.update(pending_source=path, pending_name=cli_path.name,
                                             pending_header=(path, header))
+                    # Only this private copy inherits the startup file's host destination.
+                    st.session_state['home:export-origin'] = (path, cli_path, cli_options.export_parent)
                     if cli_options.export_pages_html:
                         st.session_state['home:batch-source'] = path
                     if cli_options.auto_apply:
@@ -160,6 +162,7 @@ def render():
         help='Drag one .csv file from Finder or File Explorer onto this area, '
              'or click Upload to browse for it.',
     )
+    upload_failed = False
     if uploaded is not None and uploaded.file_id != st.session_state.get('upload_id'):
         try:
             path, header = stage_source(uploaded, st.session_state.session_id)
@@ -170,11 +173,15 @@ def render():
             st.session_state.update(pending_source=path, pending_name=uploaded.name,
                                     pending_header=(path, header),
                                     upload_id=uploaded.file_id, cli_load_all_active=False)
+            st.session_state.pop('home:export-origin', None)
         except Exception as error:
+            upload_failed = True
             st.error(f'Upload failed: {error}')
     if sample_clicked:
-        with Path('synthetic_sales_data_real_header.csv').open('rb') as source:
+        sample = Path('synthetic_sales_data_real_header.csv').absolute()
+        with sample.open('rb') as source:
             path, header = stage_source(source, st.session_state.session_id)
+        st.session_state['home:export-origin'] = (path, sample, None)
         st.session_state.update(pending_source=path, pending_header=(path, header))
         st.session_state.pending_name = 'synthetic_sales_data_real_header.csv'
         st.session_state.cli_load_all_active = False
@@ -285,10 +292,10 @@ def render():
             if job is not None:
                 st.session_state['home:batch-job'] = job
             st.session_state.pop('home:batch-source')
-        if job := st.session_state.get('home:batch-job'):
-            from framework.batch_html import show_progress
+    # Outside the form, export uses the last committed projection and interval.
+    from framework.page_export import export_controls
 
-            show_progress(job)
+    export_controls(active, path, uploaded, upload_failed)
     if active:
         st.success(f'{active.name}: {len(active.frame):,} rows, {len(active.frame.columns):,} loaded fields')
         st.dataframe(active.frame.head(5))

@@ -1,4 +1,4 @@
-"""Export a committed startup CSV projection in an isolated Streamlit runner."""
+"""Export a committed CSV projection in an isolated Streamlit runner."""
 import ast
 from dataclasses import dataclass
 import itertools
@@ -79,18 +79,27 @@ class BatchJob:
     folder: Path | None = None
     done: bool = False
     error: str | None = None
+    results: str = ""
+    version: str | None = None
+    private: bool = False
+    transfer_id: str | None = None
 
 
 def start_batch(source, dataset, *, export_parent=None):
-    """Pin the imported source before returning control to the dashboard."""
-    from utils import application_version_caption
-
+    """Claim the automatic startup request once across all browser sessions."""
     global _claimed
     with _lock:
         if _claimed:
             return None
         _claimed = True
-    job = BatchJob()
+    return start_export(source, dataset, export_parent=export_parent)
+
+
+def start_export(source, dataset, *, export_parent=None):
+    """Pin the imported source before returning control to the dashboard."""
+    from utils import application_version_caption
+
+    job = BatchJob(version=getattr(dataset, "version", None))
     stream = None
     try:
         stream = dataset.source.open("rb")
@@ -123,13 +132,13 @@ def start_batch(source, dataset, *, export_parent=None):
 def show_progress(job):
     import streamlit as st
 
-    if job.folder is not None:
+    if job.folder is not None and not job.private:
         st.caption("HTML export folder")
         st.text(str(job.folder))
-    if not job.done:
-        _live_progress(job)
-    else:
+    if job.done:
         _progress(job)
+    else:
+        _live_progress(job)
 
 
 def _progress(job):
@@ -144,7 +153,7 @@ def _progress(job):
     except OSError:
         progress = "Preparing the imported CSV for HTML export"
     if job.done:
-        st.success(f"{progress}. See summary.txt for page outcomes.")
+        st.success(f"{progress}. {job.results} See summary.txt for page outcomes.")
     else:
         st.info(progress)
 
@@ -219,7 +228,11 @@ def _supervise(job, source, settings):
                 state["outcomes"][state["current"]] = f"Failed · {reason}"
                 state["current"] = None
                 _checkpoint(work, settings, state)
-            saved = sum(outcome.startswith("Saved") for outcome in state["outcomes"].values())
+            outcomes = state["outcomes"].values()
+            saved = sum(value.startswith("Saved") for value in outcomes)
+            skipped = sum(value.startswith("Skipped") for value in outcomes)
+            failed = len(outcomes) - saved - skipped
+            job.results = f"{saved} saved, {skipped} skipped, {failed} failed."
             print(f"HTML batch finished in {job.folder} ({saved}/{len(settings['pages'])} reports saved). "
                   "See summary.txt for page outcomes.", flush=True)
     except Exception as error:

@@ -847,6 +847,33 @@ loading every row of the positional startup file.
 
 ### Batch HTML export
 
+#### Export from Load CSV
+
+Click **Export pages as HTML** below **Apply columns** to generate the supported
+reports and `summary.txt`. Check the filename, column count, and interval
+under the button. The export uses the last successful import with fresh page
+settings. Click **Apply columns** first to include edits. With `--load-all`,
+the button appears above the preview.
+
+- **Startup CSV.** The dashboard writes `streamlit_pages` beside the original
+  CSV on the host. A parent supplied to `--export-pages-html` also applies to
+  manual exports of that CSV. The sample uses its own folder on the host.
+- **Uploads.** Choose a folder on your computer and allow the browser to save
+  the reports inside it. When you drag a CSV into a supported desktop browser
+  such as Edge or Chrome, the picker can suggest its original folder. You can
+  confirm the suggestion or choose another folder. Cancel to stop before export.
+- **ZIP download.** Use **Download reports as ZIP** after export if the browser
+  lacks folder access, including over a plain HTTP LAN connection. The picker
+  requires a supported browser on localhost or HTTPS. The ZIP contains the
+  `streamlit_pages` folder with the saved HTML files and `summary.txt`.
+
+Each click starts a new background export once the previous job finishes.
+Existing folders keep their contents. The app uses the next available name
+such as `streamlit_pages_2`. Check progress on **Load CSV** and see the
+summary for saved, skipped, and failed pages.
+
+#### Export automatically at startup
+
 ```sh
 python run_server.py --csv_file "/absolute/path/to/file.csv" --export-pages-html
 streamlit run "Load CSV.py" -- --csv_file "/absolute/path/to/file.csv" --export-pages-html

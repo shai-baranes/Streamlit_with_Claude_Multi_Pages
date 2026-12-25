@@ -54,7 +54,7 @@ def test_cli_stages_once_isolates_and_clears(tmp_path, monkeypatch, all_columns)
     assert first.session_state['pending_source'] == staged
     second = AppTest.from_file(entry).run()
     assert second.session_state['pending_source'] != staged
-    first.button[-1].click().run()
+    next(b for b in first.button if b.label == "Apply columns").click().run()
     assert list(first.session_state['df_full']) == (['Date', 'extra'] if all_columns else ['Date'])
     first.button[0].click().run()
     assert 'dataset' not in first.session_state
@@ -83,7 +83,7 @@ def test_sample_elapsed_interval_is_applied_with_columns(tmp_path, monkeypatch):
     assert app.slider[0].value == (0.0, 14.998)
     assert app.slider[0].proto.step == 0.001
     app.slider[0].set_range(10.0, 12.0)
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert not app.exception and not app.error
     frame = app.session_state['df_full']
     assert len(frame) == 201
@@ -119,7 +119,7 @@ def test_report_slider_filters_rounded_elapsed_time_and_preserves_origin(tmp_pat
     assert app.slider[0].proto.format == '%.3f'
     app.slider[0].set_range(0.010, 0.020)
     app.multiselect[0].set_value(['signal'])
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert not app.exception and not app.error
     frame = app.session_state['df_full']
     assert frame['signal'].tolist() == ['a', 'c']
@@ -131,7 +131,7 @@ def test_report_slider_filters_rounded_elapsed_time_and_preserves_origin(tmp_pat
     assert app.slider[0].value == (0.010, 0.020)
     assert len(reads) == 2 and reads[0] == ['%  Time']
     app.slider[0].set_range(0.0, 0.030)
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert app.session_state['df_full']['signal'].tolist() == ['a', 'b', 'c', 'e']
     assert len(reads) == 3
 
@@ -254,7 +254,7 @@ def test_named_startup_applies_once(tmp_path, monkeypatch, seconds, expected, pa
     other = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
     assert other.session_state['dataset'].source != source_path
     app.checkbox[0].set_value(not parquet)
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert app.session_state['home:parquet'] == (not parquet)
     app.switch_page('pages/0_🔧_Engineering_Explorer.py').run()
     app.switch_page('Load CSV.py').run()
@@ -304,7 +304,7 @@ def test_auto_apply_failure_is_not_retried(tmp_path, monkeypatch):
     app.run()
     assert len(calls) == 1
     monkeypatch.setattr(home, 'load_dataset', original)
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert len(app.session_state['df_full']) == 2
 
 
@@ -346,10 +346,10 @@ def test_all_columns_replacement_and_clear(tmp_path, monkeypatch):
     assert app.session_state['dataset'].version == version
     with monkeypatch.context() as replacement:
         replacement.setattr(data, 'MAX_FRAME_MB', 0)
-        app.button[-1].click().run()
+        next(b for b in app.button if b.label == "Apply columns").click().run()
         assert 'Selected data exceeds' in app.error[0].value
         assert app.session_state['dataset'].version == version
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert list(app.session_state['df_full']) == ['Other', 'Value']
 
     source.unlink()
@@ -357,14 +357,14 @@ def test_all_columns_replacement_and_clear(tmp_path, monkeypatch):
     assert 'dataset' not in app.session_state
     app.button[1].click().run()
     assert 'dataset' not in app.session_state
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     sample_columns = data.inspect_header(ROOT / 'synthetic_sales_data_real_header.csv')
     assert list(app.session_state['df_full']) == [*sample_columns, 'Seconds elapsed']
 
     fresh = AppTest.from_file(str(ROOT / 'Load CSV.py')).run()
     assert any('CSV file not found' in item.value for item in fresh.warning)
     fresh.file_uploader[0].set_value(('fresh.csv', b'New,Other\na,7\n', 'text/csv')).run()
-    fresh.button[-1].click().run()
+    next(b for b in fresh.button if b.label == "Apply columns").click().run()
     assert list(fresh.session_state['df_full']) == ['New', 'Other']
 
 
@@ -378,5 +378,5 @@ def test_all_columns_can_follow_legacy_load_all(tmp_path, monkeypatch):
     assert not app.slider
     app.file_uploader[0].set_value(('later.csv', b'Other,Value\na,7\n', 'text/csv')).run()
     assert list(app.session_state['df_full']) == ['Seconds', 'Note']
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert list(app.session_state['df_full']) == ['Other', 'Value']

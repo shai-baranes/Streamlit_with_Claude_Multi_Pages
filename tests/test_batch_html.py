@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 import sys
 import time
 from threading import Event, Thread
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -14,6 +16,146 @@ import run_server
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("custom", [True, False])
+def test_manual_export_reuses_applied_data_and_reserves_new_folder(tmp_path, monkeypatch, custom):
+    from framework import home
+
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    monkeypatch.setattr(batch_html, "_claimed", True)
+    source = tmp_path / "input.csv"
+    source.write_text("Seconds,Extra\n0,a\n1,b\n2,c\n")
+    args = ["Load CSV.py", "--csv_file", str(source)]
+    parent = tmp_path
+    if custom:
+        parent = tmp_path / "my reports"
+        args.extend(["--export-pages-html", str(parent)])
+    monkeypatch.setattr(sys, "argv", args)
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    app.slider[0].set_range(1.0, 2.0)
+    app.multiselect[0].set_value(["Extra"])
+    next(b for b in app.button if b.label == "Apply columns").click().run()
+    committed = app.session_state["dataset"]
+    source.unlink()
+    # Edits in the projection form have not been submitted for this export.
+    app.slider[0].set_range(0.0, 2.0)
+    app.multiselect[0].set_value([])
+
+    def no_reload(*args, **kwargs):
+        pytest.fail("Manual export reparsed the CSV on the dashboard")
+
+    monkeypatch.setattr(home, "load_dataset", no_reload)
+    calls = []
+    finished = Event()
+
+    def supervise(job, stream, settings):
+        with stream:
+            calls.append((settings, stream.read()))
+        finished.set()
+
+    monkeypatch.setattr(batch_html, "_supervise", supervise)
+    for name in ("streamlit_pages", "streamlit_pages_2"):
+        finished.clear()
+        app.button(key="home:export-local").click().run()
+        job = app.session_state["home:batch-job"]
+        assert job.folder == parent / name and not job.private
+        assert app.button(key="home:export-local").disabled
+        assert job.version == committed.version
+        assert finished.wait(5)
+        job.done = True
+        app.run()
+        assert not app.exception
+    assert len(calls) == 2
+    for settings, content in calls:
+        assert settings["columns"] == ["Seconds", "Extra"]
+        assert settings["range"] == (1.0, 2.0) and settings["rows"] == 2
+        assert content == committed.source.read_bytes()
+
+
+def test_manual_load_all_write_failure_allows_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    source = tmp_path / "input.csv"
+    source.write_text("Seconds,Extra\n0,a\n1,b\n")
+    monkeypatch.setattr(sys, "argv", ["Load CSV.py", str(source), "--load-all"])
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    assert all(b.label != "Apply columns" for b in app.button)
+    version = app.session_state["dataset"].version
+
+    def denied(parent):
+        raise PermissionError(f"Access denied to {parent}")
+
+    monkeypatch.setattr(batch_html, "reserve_output", denied)
+    for _ in range(2):
+        app.button(key="home:export-local").click().run()
+        assert not app.exception and "Access denied" in app.error[0].value
+        assert app.session_state["dataset"].version == version
+        assert not app.button(key="home:export-local").disabled
+
+
+def test_upload_export_replaces_startup_destination_and_is_private(tmp_path, monkeypatch):
+    from framework import page_export
+
+    monkeypatch.setattr(data, "ROOT", tmp_path / "private")
+    monkeypatch.setattr(batch_html, "_claimed", True)
+    source = tmp_path / "same.csv"
+    source.write_text("Seconds\n1\n")
+    monkeypatch.setattr(sys, "argv", ["Load CSV.py", "--csv_file", str(source),
+                                      "--export-pages-html", str(tmp_path / "custom")])
+    app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
+    assert app.button(key="home:export-local")
+    app.file_uploader[0].set_value((source.name, b"Seconds\n3\n4\n", "text/csv")).run()
+    assert "home:export-origin" not in app.session_state
+    assert "home:export-local" not in app.session_state
+    next(b for b in app.button if b.label == "Apply columns").click().run()
+    active = app.session_state["dataset"]
+    app.session_state["home:export-request"] = {"version": "stale"}
+    app.run()
+    assert "home:batch-job" not in app.session_state
+
+    finished = Event()
+
+    def supervise(job, stream, settings):
+        with stream:
+            (job.folder / "summary.txt").write_text("Finished")
+            (job.folder / "Page.html").write_text("<p>Report</p>")
+            (job.folder / "source.csv").write_text("private")
+        job.done = True
+        finished.set()
+
+    monkeypatch.setattr(batch_html, "_supervise", supervise)
+    app.session_state["home:export-request"] = {"version": active.version, "folder": True}
+    app.run()
+    job = app.session_state["home:batch-job"]
+    assert job.private and job.transfer_id and job.folder.parent == active.source.parent
+    assert not (tmp_path / "custom").exists()
+    assert finished.wait(5) and job.done
+    app.run()
+    assert not app.exception and app.get("download_button")
+    with ZipFile(BytesIO(page_export._archive(job.folder))) as saved:
+        assert sorted(saved.namelist()) == ["streamlit_pages/Page.html", "streamlit_pages/summary.txt"]
+    app.button[0].click().run()
+    assert not job.folder.exists()
+
+
+def test_browser_transfer_limits_each_read_and_uses_only_published_reports(tmp_path):
+    from framework.page_export import _chunk
+    from base64 import b64decode
+
+    (tmp_path / ".page-report.tmp").write_text("in progress")
+    (tmp_path / "source.csv").write_text("private")
+    report = b"x" * (2 * 1024**2) + b"tail"
+    (tmp_path / "Page.html").write_bytes(report)
+    first = _chunk(tmp_path, dict(index=0, offset=0))
+    assert first["name"] == "Page.html" and first["count"] == 1
+    block = b64decode(first["content"])
+    assert len(block) < len(report)
+    last = _chunk(tmp_path, dict(index=0, offset=len(block)))
+    assert block + b64decode(last["content"]) == report
+    with pytest.raises(ValueError):
+        _chunk(tmp_path, dict(index=-1, offset=0))
+    with pytest.raises(ValueError):
+        _chunk(tmp_path, dict(index=0, offset=len(report) + 1))
 
 
 def test_batch_flag_requires_source_and_is_forwarded(tmp_path, monkeypatch):
@@ -62,7 +204,7 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
         assert not calls
         app.slider[0].set_range(1.0, 2.0)
         app.multiselect[0].set_value(["Other"])
-        app.button[-1].click().run()
+        next(b for b in app.button if b.label == "Apply columns").click().run()
         assert calls[0][1].frame.Seconds.tolist() == [1, 2]
     assert not app.exception and len(calls) == 1
     assert calls[0][0] == source
@@ -70,7 +212,7 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
     assert list(calls[0][1].frame) == ["Seconds", "Other"]
     app.run()
     app.file_uploader[0].set_value((source.name, b"Seconds,Other\n4,new\n", "text/csv")).run()
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert not app.exception and len(calls) == 1
     assert app.session_state["dataset"].frame.Seconds.tolist() == [4]
 
@@ -134,7 +276,7 @@ def test_replacement_before_first_apply_cannot_start_batch(tmp_path, monkeypatch
     monkeypatch.setattr(batch_html, "start_batch", unexpected)
     app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
     app.file_uploader[0].set_value((source.name, b"Seconds\n7\n", "text/csv")).run()
-    app.button[-1].click().run()
+    next(b for b in app.button if b.label == "Apply columns").click().run()
     assert not app.exception
     assert app.session_state["dataset"].frame.Seconds.tolist() == [7]
 
