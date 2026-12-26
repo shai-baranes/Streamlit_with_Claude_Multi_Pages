@@ -141,7 +141,9 @@ export default function ({parentElement, data, setTriggerValue, setStateValue}) 
     }
     if (state.version !== data.version || !button.isConnected) return
     state.transfer = parent ? {parent, index: 0, offset: 0} : null
-    setTriggerValue("export", {version: data.version, folder: Boolean(parent), macPicker})
+    setTriggerValue("export", {
+      version: data.version, folder: Boolean(parent), folderName: parent?.name, macPicker
+    })
   }
 
   const request = cursor => setStateValue("cursor", cursor)

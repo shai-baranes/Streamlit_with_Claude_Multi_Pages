@@ -16,6 +16,7 @@
 | `--csv_file PATH` | Server-local `.csv` path | None | Automatically apply the always-loaded columns and the full available time interval once per new session. The form stays visible. Cannot be combined with positional CSV_PATH. |
 | `--all-columns` | Flag | Off | Use every column in each CSV's header as an always-loaded column. Works without a startup CSV. |
 | `--export-pages-html` | Flag | Off | Requires a startup CSV. Export supported pages once after successful import into `streamlit_pages` beside the CSV. |
+| `--criteria-suite [NAME]` | Option | Server default | With `--export-pages-html`, verify one named suite or pass the flag alone to run all suites. |
 | `--parquet true\|false` | `true` or `false`, case-insensitive | `false` | Set the initial experimental Parquet checkbox value, including automatic loading. Users may change it afterward. Works without a startup CSV. |
 | `--debug` | Flag | Off | Enable foreground development/debug logging. |
 | `--sample` | Flag | Off | Offer the explicit Load sample data button. |
@@ -89,6 +90,7 @@ Application arguments must follow Streamlit's `--` separator:
 | `--csv_file PATH` | None | Auto-apply always-loaded columns and the full available time interval. The form stays visible. |
 | `--all-columns` | Off | Treat every column in each CSV as always loaded, with normal time filtering and Apply behavior. |
 | `--export-pages-html [PARENT]` | Off | Export supported pages once after the startup CSV imports successfully. Create `streamlit_pages` under PARENT or, by default, beside the CSV. |
+| `--criteria-suite [NAME]` | Server default | With `--export-pages-html`, verify one named suite or pass the flag alone to run all suites. |
 | `--parquet true\|false` | `false` | Initial session checkbox/cache setting; accepted case-insensitively. |
 | `--load-all` | Off | Requires positional CSV_PATH; loads every row and column and hides the projection form for that source. Cannot be combined with --csv_file and is not a run_server.py option. |
 
@@ -122,10 +124,62 @@ the button appears above the preview.
   browsers on a plain HTTP LAN connection. The ZIP contains `streamlit_pages`
   with the saved HTML files and `summary.txt`.
 
+Under **CSV metadata**, `summary.txt` lists the full **CSV source path** for a
+startup CSV, even when you save reports elsewhere. For uploads, the dashboard
+assumes the CSV sits in the folder you select for export. Select the CSV's
+folder for the closest match. Chrome and Edge show a partial path such as
+`…/Data/flight.csv`. The local macOS dialog supplies the full selected path.
+Both estimates are labeled as assumed. A ZIP export without a selected folder
+shows the path as unavailable.
+
 Each click starts a new background export once the previous job finishes.
 Existing folders keep their contents. The app uses the next available name
 such as `streamlit_pages_2`. Check progress on **Load CSV** and see the
 summary for saved, skipped, and failed pages.
+
+#### Criteria Verification in bulk reports
+
+**Criteria-Verification.html** runs the same checks as **Run verification** on
+the entire original CSV in recorded order. The selected columns and time range
+in `summary.txt` apply to the other pages. Each suite has its own section with
+its verdict, results, evidence and settings. The report may include values from
+hidden columns and rows outside the selected interval.
+
+The first export that uses the server default creates
+`local_data/criteria_export.toml` if the folder is writable and the file is
+missing. To select one suite, edit that file on the server and save it as
+UTF-8 with a single setting. For example, use the following for Suite#01.
+
+```toml
+suite = "Suite#01"
+```
+
+To run every suite, replace that line with `all_suites = true`. A missing file
+also selects all suites. The dashboard checks the built-in suite first and then
+the saved shared suites in name order. It uses saved revisions and excludes
+private drafts. Each suite can scan the full file, so large batches may take longer.
+
+On **Load CSV**, the **Verification suite** dropdown above **Export pages as HTML**
+starts with the server default. Choose a saved suite, the built-in suite or
+**All suites**. The selection applies to manual exports of the current CSV in
+your session. Loading another CSV starts with the server default again.
+The server file and automatic startup export use their own settings.
+
+Both launch methods accept these options.
+
+| Options | Suites in the startup report |
+| --- | --- |
+| `--export-pages-html` | Current server default |
+| `--export-pages-html --criteria-suite` | All suites |
+| `--export-pages-html --criteria-suite "Suite#01"` | Only Suite#01 |
+
+Suite names match without regard to case. Quote names with spaces. Put the CSV
+path first or use `--csv_file` to keep a bare option separate from the CSV path.
+A missing suite, invalid setting or suite with no enabled criteria gets an
+explanation in the report and `summary.txt`. The worker continues with the
+remaining suites and pages. A failed check is a verification result and the
+report can still be saved. **Download HTML report** on Criteria Verification
+saves the individual run you performed on that page.
 
 #### Export automatically at startup
 
@@ -133,10 +187,11 @@ summary for saved, skipped, and failed pages.
 python run_server.py --csv_file "/absolute/path/to/file.csv" --export-pages-html
 streamlit run "Load CSV.py" -- --csv_file "/absolute/path/to/file.csv" --export-pages-html
 streamlit run "Load CSV.py" -- --csv_file "./synthetic_sales_data.csv" --export-pages-html "./reports"
+streamlit run "Load CSV.py" -- --csv_file "./synthetic_sales_data.csv" --export-pages-html "./reports" --criteria-suite "Suite#01"
 ```
 
 For direct Streamlit launches, the optional path names the parent folder.
-The last example creates `./reports/streamlit_pages/` under the directory
+The last two examples each create `./reports/streamlit_pages/` under the directory
 where you launched Streamlit. You can also supply an absolute path.
 Quote paths with spaces. The app creates missing parent folders when export
 starts. If it cannot write there, the dashboard shows the export error
@@ -162,8 +217,8 @@ the configured interactive export limit appear as failures. The completed
 HTML files can be opened offline.
 
 ```text
-python run_server.py [CSV_PATH | --csv_file PATH] [--export-pages-html] [other options]
-streamlit run "Load CSV.py" -- [CSV_PATH | --csv_file PATH] [--export-pages-html [PARENT]] [other app options]
+python run_server.py [CSV_PATH | --csv_file PATH] [--export-pages-html [--criteria-suite [NAME]]] [other options]
+streamlit run "Load CSV.py" -- [CSV_PATH | --csv_file PATH] [--export-pages-html [PARENT] [--criteria-suite [NAME]]] [other app options]
 ```
 
 ## Shared Seconds stacked-value presets

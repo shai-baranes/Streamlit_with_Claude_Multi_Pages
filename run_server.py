@@ -23,6 +23,8 @@ def main():
         parser.error('Admin port must be 1–65535 and different from the dashboard port.')
     if args.csv_path and args.csv_file:
         parser.error('Supply either CSV_PATH or --csv_file, not both.')
+    if args.criteria_suite is not None and not args.export_pages_html:
+        parser.error('--criteria-suite requires --export-pages-html.')
     if args.export_pages_html and not (args.csv_file or args.csv_path):
         parser.error('--export-pages-html requires a startup CSV path.')
     try:
@@ -52,6 +54,10 @@ def main():
         application_args.append('--all-columns')
     if args.export_pages_html:
         application_args.append('--export-pages-html')
+        if args.criteria_suite is not None:
+            # Preserve the difference between an omitted option and a bare flag.
+            application_args.append(f'--criteria-suite={args.criteria_suite}' if args.criteria_suite
+                                    else '--criteria-suite')
     if application_args:
         command.extend(['--', *application_args])
     return subprocess.call(command, cwd=Path(__file__).parent, env=env)

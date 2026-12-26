@@ -62,25 +62,41 @@ class SuiteStore:
         except (OSError, sqlite3.Error) as error:
             raise SuiteError("Unable to access the shared suite store. Check the server's local_data directory.") from error
 
-    def list(self) -> list[Suite]:
+    def _exists(self):
         try:
             self.path.stat()
         except FileNotFoundError:
-            return []
+            return False
         except OSError as error:
             raise SuiteError("Unable to read the shared suite store.") from error
+        return True
+
+    def names(self) -> list[str]:
+        """Keep the export picker independent of the size of the saved rules."""
+        if not self._exists():
+            return []
         with self.connect() as db:
-            rows = db.execute("SELECT id, revision, name, criteria FROM suites ORDER BY name_key").fetchall()
+            return [row[0] for row in db.execute("SELECT name FROM suites ORDER BY name_key")]
+
+    def definitions(self):
+        """Snapshot the saved rows so batch exports can handle each definition independently."""
+        if not self._exists():
+            return []
+        with self.connect() as db:
+            return db.execute("SELECT id, revision, name, criteria FROM suites ORDER BY name_key").fetchall()
+
+    @staticmethod
+    def decode(id_, revision, name, payload) -> Suite:
         try:
-            suites = []
-            for id_, revision, name, payload in rows:
-                rules = json.loads(payload)
-                if not isinstance(rules, list):
-                    raise ValueError("Expected a list of criteria.")
-                suites.append(Suite(id_, revision, name, validate_suite(name, [Criterion(**rule) for rule in rules])))
-            return suites
+            rules = json.loads(payload)
+            if not isinstance(rules, list):
+                raise ValueError("Expected a list of criteria.")
+            return Suite(id_, revision, name, validate_suite(name, [Criterion(**rule) for rule in rules]))
         except (ValueError, TypeError, AttributeError) as error:
             raise SuiteError("The shared suite store contains an invalid definition.") from error
+
+    def list(self) -> list[Suite]:
+        return [self.decode(*row) for row in self.definitions()]
 
     def save(self, name, criteria, *, previous: Suite | None = None) -> Suite:
         name = name_value(name)

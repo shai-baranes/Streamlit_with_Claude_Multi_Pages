@@ -26,7 +26,7 @@ DEBUG_TEXT_LIMIT = 4000
 BOOLEAN_TYPES = (bool, np.bool_)
 NUMERIC_TYPES = (int, float, np.integer, np.floating)
 LITERAL_TYPES = (str, int, float, bool, type(None))
-RESULT_COLLECTION_TYPES = (np.ndarray, pd.api.extensions.ExtensionArray, pd.Index)
+RESULT_COLLECTION_TYPES = (list, np.ndarray, pd.api.extensions.ExtensionArray, pd.Index)
 VALUE_COLLECTION_TYPES = (tuple, *RESULT_COLLECTION_TYPES)
 ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
               ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
@@ -43,7 +43,7 @@ SET_METHODS = {
 }
 SET_PREDICATES = {"issubset", "issuperset"}
 SERIES_METHODS = {
-    **{name: (0, 0) for name in REDUCTIONS | {"abs", "notna", "isna", "dropna"}},
+    **{name: (0, 0) for name in REDUCTIONS | {"abs", "notna", "isna", "dropna", "tolist"}},
     "diff": (0, 1), "shift": (0, 1), "round": (0, 1), "between": (2, 2), "isin": (1, 1), "unique": (0, 0),
 }
 STRING_METHODS = {
@@ -227,7 +227,17 @@ def index_value(value):
     raise ExpressionError("A row position must be an integer.")
 
 
-def select_rows(values, rows, positional):
+def select_rows(values, rows, positional, check_budget):
+    if not positional and isinstance(values, list):
+        if isinstance(rows, slice):
+            if rows.step == 0:
+                raise ExpressionError("A slice step cannot be zero.")
+            check_budget(len(range(*rows.indices(len(values)))) * 8)
+            return values[rows]
+        position = index_value(rows)
+        if not -len(values) <= position < len(values):
+            raise ExpressionError(f"List index {position} is out of range for {len(values):,} values.")
+        return values[position]
     if not positional and isinstance(values, VALUE_COLLECTION_TYPES):
         return values[index_value(rows)]
     if not isinstance(values, pd.Series):
@@ -525,7 +535,7 @@ def debug_field(value, spec):
 class Evaluation:
     frame: pd.DataFrame
     names: dict
-    check_budget: Callable[[], None]
+    check_budget: Callable[..., None]
 
     def lookup(self, name, location):
         if name not in self.names:
@@ -659,11 +669,15 @@ class Interpreter:
 
         return self.action(node, read if self.in_branch else run)
 
+    def is_frame(self, node):
+        # Existing suites may have assigned their own local variable named df_full.
+        return isinstance(node, ast.Name) and (node.id == "df" or (node.id == "df_full" and node.id not in self.names))
+
     def is_frame_group(self, node):
         match node:
             case ast.Name(id=name):
                 return name in self.frame_groups
-            case ast.Call(func=ast.Attribute(value=ast.Name(id="df"), attr="groupby")):
+            case ast.Call(func=ast.Attribute(value=frame, attr="groupby")) if self.is_frame(frame):
                 return True
             case ast.IfExp(body=body, orelse=other):
                 return self.is_frame_group(body) or self.is_frame_group(other)
@@ -726,14 +740,20 @@ class Interpreter:
             case ast.Set(elts=items):
                 values = [self.expression(item) for item in items]
                 return self.action(node, lambda ctx: make_set(tuple(value(ctx) for value in values), ctx.check_budget))
-            case ast.Subscript(value=ast.Name(id="df"), slice=column):
+            case ast.Subscript(value=frame, slice=column) if self.is_frame(frame):
                 name = self.read_column(column)
                 return self.column_action(node, (name,), lambda ctx: ctx.frame[name])
-            case ast.Subscript(value=ast.Attribute(value=ast.Name(id="df"), attr="loc"),
-                               slice=ast.Tuple(elts=[mask, column])):
+            # Compile both spellings to a single filtered column so the mask
+            # never makes a copy of the other referenced columns.
+            case (ast.Subscript(value=ast.Attribute(value=frame, attr="loc"),
+                                slice=ast.Tuple(elts=[mask, column]))
+                  | ast.Subscript(value=ast.Subscript(value=frame, slice=mask),
+                                  slice=ast.Constant(value=str()) as column)) if self.is_frame(frame):
                 name = self.read_column(column)
                 rows = self.expression(mask)
-                return self.column_action(node, (name,), lambda ctx: select_rows(ctx.frame[name], rows(ctx), False))
+                return self.column_action(
+                    node, (name,), lambda ctx: select_rows(ctx.frame[name], rows(ctx), False, ctx.check_budget)
+                )
             case ast.Subscript(value=target, slice=column) if self.is_frame_group(target):
                 groups, name = self.expression(target), self.read_column(column)
 
@@ -747,8 +767,8 @@ class Interpreter:
             case ast.Subscript(value=target, slice=selection):
                 positional = isinstance(target, ast.Attribute) and target.attr == "iloc"
                 values = self.expression(target.value if positional else target)
-                rows = self.index_expression(selection) if positional else self.expression(selection)
-                return self.action(node, lambda ctx: select_rows(values(ctx), rows(ctx), positional))
+                rows = self.index_expression(selection)
+                return self.action(node, lambda ctx: select_rows(values(ctx), rows(ctx), positional, ctx.check_budget))
             case ast.Attribute(value=target, attr="index"):
                 values = self.expression(target)
                 return self.action(node, lambda ctx: group_index(values(ctx)))
@@ -789,7 +809,7 @@ class Interpreter:
     def call(self, node):
         function = node.func
         match function:
-            case ast.Attribute(value=ast.Name(id="df"), attr="groupby"):
+            case ast.Attribute(value=frame, attr="groupby") if self.is_frame(frame):
                 return self.groupby(node)
             case ast.Attribute(value=target, attr="agg"):
                 if (node.keywords or len(node.args) != 1 or not isinstance(node.args[0], ast.Name)
@@ -798,7 +818,7 @@ class Interpreter:
                 receiver = self.expression(target)
                 return self.action(node, lambda ctx: group_sets(receiver(ctx), ctx.check_budget))
         if (isinstance(function, ast.Name) and function.id == "len" and not node.keywords
-                and len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id == "df"):
+                and len(node.args) == 1 and self.is_frame(node.args[0])):
             return lambda ctx: len(ctx.frame)
         args = [self.expression(argument) for argument in node.args]
         if isinstance(function, ast.Name) and function.id == "set" and "set" not in self.names:
@@ -843,6 +863,16 @@ class Interpreter:
         if node.keywords or not minimum <= len(args) <= maximum:
             raise self.error(node, f".{method}() takes {minimum}–{maximum} positional arguments.")
         receiver = self.expression(target.value if string else target)
+        if method == "tolist":
+            def to_list(ctx):
+                series = receiver(ctx)
+                if not isinstance(series, pd.Series):
+                    raise ExpressionError(".tolist() needs a Series.")
+                # Reserve space for Python objects, references and decoded text before boxing.
+                ctx.check_budget(64 * len(series) + 4 * int(series.memory_usage(index=False, deep=True)))
+                return series.tolist()
+
+            return self.action(node, to_list)
         apply = string_call if string else series_call
         return self.action(node, lambda ctx: apply(receiver(ctx), method, [argument(ctx) for argument in args]))
 

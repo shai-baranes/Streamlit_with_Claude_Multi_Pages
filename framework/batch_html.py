@@ -1,5 +1,6 @@
 """Export a committed CSV projection in an isolated Streamlit runner."""
 import ast
+from contextlib import contextmanager
 from dataclasses import dataclass
 import itertools
 import json
@@ -14,6 +15,7 @@ from threading import Lock, Thread, Timer
 
 
 APP_ROOT = Path(__file__).resolve().parents[1]
+CRITERIA_PAGE = "1_✅_Criteria_Verification.py"
 PAGE_TIMEOUT = 300
 TIMEOUT_EXIT = 124
 _lock = Lock()
@@ -23,6 +25,10 @@ _log = logging.getLogger(__name__)
 
 def discover_pages(directory):
     for path in sorted(directory.glob("*.py")):
+        # Verification needs a fresh run before the existing download has any data.
+        if path.name == CRITERIA_PAGE:
+            yield path
+            continue
         tree = ast.parse(path.read_bytes(), filename=str(path))
         if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                and node.func.attr == "exportable_page" for node in ast.walk(tree)):
@@ -85,17 +91,17 @@ class BatchJob:
     transfer_id: str | None = None
 
 
-def start_batch(source, dataset, *, export_parent=None):
+def start_batch(source, dataset, *, export_parent=None, criteria_suite=None):
     """Claim the automatic startup request once across all browser sessions."""
     global _claimed
     with _lock:
         if _claimed:
             return None
         _claimed = True
-    return start_export(source, dataset, export_parent=export_parent)
+    return start_export(source, dataset, export_parent=export_parent, criteria_suite=criteria_suite)
 
 
-def start_export(source, dataset, *, export_parent=None):
+def start_export(source, dataset, *, export_parent=None, criteria_suite=None, source_path=None):
     """Pin the imported source before returning control to the dashboard."""
     from utils import application_version_caption
 
@@ -111,7 +117,12 @@ def start_export(source, dataset, *, export_parent=None):
         folder = job.folder = reserve_output(parent)
         # Snapshot the committed metadata so every checkpoint uses the same entries.
         header = getattr(dataset, "header", None)
+        # Uploads supply a display label because their staged source is session-private.
+        if source_path is None:
+            source_path = str(source.absolute())
         settings = {
+            "source_path": source_path.replace("\r", "\\r").replace("\n", "\\n"),
+            "criteria_suite": criteria_suite,
             "name": dataset.name, "columns": dataset.selected, "range": dataset.seconds_range,
             "interval_column": header.interval_column if header else None,
             "report_time_origin": dataset.frame.attrs.get("report_time_origin") if header else None,
@@ -186,15 +197,18 @@ def _checkpoint(work, settings, state, *, complete=False):
         settings["version_caption"],
         "",
         "CSV metadata:",
+        f'  - CSV source path: {settings["source_path"]}',
     ]
-    if settings["csv_metadata"]:
-        lines.extend(f"  - {entry}" for entry in settings["csv_metadata"])
-    else:
-        lines.append("  No recognized entries")
+    lines.extend(f"  - {entry}" for entry in settings["csv_metadata"])
     lines.append("")
     if state["current"]:
         lines.append(f'In progress: {state["current"]}')
-    lines.extend(f"{page}: {outcome}" for page, outcome in state["outcomes"].items())
+    if "current_suite" in state:
+        lines.append(f'Verifying suite: {state["current_suite"]}')
+    for page, outcome in state["outcomes"].items():
+        lines.append(f"{page}: {outcome}")
+        if page == CRITERIA_PAGE:
+            lines.extend(f"  - {result}" for result in state.get("criteria_results", []))
     atomic_text(Path(settings["output"]) / "summary.txt", "\n".join(lines) + "\n")
 
 
@@ -203,6 +217,10 @@ def _supervise(job, source, settings):
         with source, tempfile.TemporaryDirectory(prefix="dashboard-html-") as directory:
             work = Path(directory)
             settings["pages"] = [page.name for page in discover_pages(APP_ROOT / "pages")]
+            if CRITERIA_PAGE in settings["pages"]:
+                from framework.criteria_batch import select_suites
+
+                settings["suites"] = select_suites(settings["criteria_suite"])
             state = {"current": None, "outcomes": {}}
             _checkpoint(work, settings, state)
             with (work / "source.csv").open("wb") as snapshot:
@@ -223,9 +241,14 @@ def _supervise(job, source, settings):
                 # A stuck ScriptRunner may not honor a stop request. Restart the
                 # process for the remaining pages, retaining completed files.
                 ReportDestination(job.folder).temporary.unlink(missing_ok=True)
-                reason = ("Page timed out" if result.returncode == TIMEOUT_EXIT
+                interrupted_suite = state.pop("current_suite", None)
+                unit = "Suite" if interrupted_suite else "Page"
+                reason = (f"{unit} timed out" if result.returncode == TIMEOUT_EXIT
                           else f"Export worker exited with code {result.returncode}")
-                state["outcomes"][state["current"]] = f"Failed · {reason}"
+                if interrupted_suite:
+                    state["suite_interruption"] = reason
+                else:
+                    state["outcomes"][state["current"]] = f"Failed · {reason}"
                 state["current"] = None
                 _checkpoint(work, settings, state)
             outcomes = state["outcomes"].values()
@@ -264,6 +287,17 @@ def run_page(page, dataset, destination):
     return "Failed · Page did not complete its HTML export"
 
 
+@contextmanager
+def _watchdog():
+    watchdog = Timer(PAGE_TIMEOUT + 5, os._exit, args=(TIMEOUT_EXIT,))
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        yield
+    finally:
+        watchdog.cancel()
+
+
 def run_worker(work):
     from framework.data import load_dataset
 
@@ -280,15 +314,19 @@ def run_worker(work):
         state["current"] = page
         _checkpoint(work, settings, state)
         destination = ReportDestination(Path(settings["output"]))
-        watchdog = Timer(PAGE_TIMEOUT + 5, os._exit, args=(TIMEOUT_EXIT,))
-        watchdog.daemon = True
-        watchdog.start()
         try:
-            outcome = run_page(APP_ROOT / "pages" / page, dataset, destination)
+            if page == CRITERIA_PAGE:
+                from framework.criteria_batch import export_report
+
+                outcome = export_report(dataset, destination, work, settings, state,
+                                        lambda: _checkpoint(work, settings, state), _watchdog)
+            else:
+                with _watchdog():
+                    outcome = run_page(APP_ROOT / "pages" / page, dataset, destination)
         except Exception as error:
             outcome = f"Failed · {error}"
         finally:
-            watchdog.cancel()
+            state.pop("current_suite", None)
             destination.temporary.unlink(missing_ok=True)
         state["outcomes"][page] = outcome
         state["current"] = None

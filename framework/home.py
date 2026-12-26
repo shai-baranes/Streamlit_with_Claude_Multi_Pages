@@ -288,7 +288,11 @@ def render():
         if active is not None and active.source == st.session_state.get('home:batch-source'):
             from framework.batch_html import start_batch
 
-            job = start_batch(cli_options.path, active, export_parent=cli_options.export_parent)
+            # The suite override belongs only to the automatic startup export.
+            # The origin retains the validated absolute path even for a relative CLI argument.
+            original = st.session_state['home:export-origin'][1]
+            job = start_batch(original, active, export_parent=cli_options.export_parent,
+                              criteria_suite=cli_options.criteria_suite)
             if job is not None:
                 st.session_state['home:batch-job'] = job
             st.session_state.pop('home:batch-source')

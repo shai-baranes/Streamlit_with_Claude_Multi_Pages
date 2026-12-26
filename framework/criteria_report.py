@@ -31,7 +31,31 @@ def evidence_frame(evidence) -> pd.DataFrame:
 
 
 def render_report(run: Verification) -> str:
+    return REPORT_START + render_results(run) + REPORT_END
+
+
+REPORT_START = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Criteria Verification</title>
+<style>
+body {margin:auto; max-width:1200px; padding:clamp(12px,3vw,32px); font:16px/1.5 system-ui,sans-serif; color:#1e293b}
+h1,h2,h3 {line-height:1.2} .table, pre {overflow:auto}
+table {width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:.92rem}
+th,td {padding:.5rem .65rem; text-align:start; border-bottom:1px solid #cbd5e1}
+details {margin:.65rem 0} summary {cursor:pointer} .verdict {padding:.25rem .55rem; border-radius:.3rem}
+section + section {border-top:2px solid #94a3b8; margin-top:2rem; padding-top:1rem}
+</style></head><body>
+<h1>Criteria Verification</h1>
+"""
+REPORT_END = "</body></html>"
+
+
+def render_results(run: Verification, *, heading="h2", table_id=None) -> str:
+    """Render one run inside either the individual or combined document."""
     table = summary(run).style.map(STATUS_STYLE.__getitem__, subset=["Result"]).hide(axis="index")
+    if table_id is not None:
+        table.set_uuid(table_id)
     result_table = table.format(escape="html", na_rep="").to_html()
     sections = []
     for result in run.results:
@@ -46,22 +70,9 @@ def render_report(run: Verification) -> str:
     origin = ("unsaved draft" if run.suite.revision == 0 else
               f"{'draft based on revision' if run.draft else 'revision'} {run.suite.revision}")
     rows = f"{run.rows:,} data rows read" if run.rows is not None else "No data rows read"
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>Criteria Verification</title>
-<style>
-body {{margin:auto; max-width:1200px; padding:clamp(12px,3vw,32px); font:16px/1.5 system-ui,sans-serif; color:#1e293b}}
-h1,h2 {{line-height:1.2}} .table, pre {{overflow:auto}}
-table {{width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:.92rem}}
-th,td {{padding:.5rem .65rem; text-align:start; border-bottom:1px solid #cbd5e1}}
-details {{margin:.65rem 0}} summary {{cursor:pointer}} .verdict {{padding:.25rem .55rem; border-radius:.3rem}}
-</style></head><body>
-<h1>Criteria Verification</h1>
-<p>{source} · {suite} · {origin} · {run.timestamp:%Y-%m-%d %H:%M:%S UTC}</p>
+    return f"""<p>{source} · {suite} · {origin} · {run.timestamp:%Y-%m-%d %H:%M:%S UTC}</p>
 <p><strong class="verdict" style="{STATUS_STYLE[run.status]}">{run.status}</strong> · {rows} · Original CSV order</p>
-<h2>Results</h2><div class="table">{result_table}</div>
-<h2>Evidence</h2><p>Up to {EVIDENCE_LIMIT} examples per criterion. Data row numbers exclude headers and metadata.</p>
+<{heading}>Results</{heading}><div class="table">{result_table}</div>
+<{heading}>Evidence</{heading}><p>Up to {EVIDENCE_LIMIT} examples per criterion. Data row numbers exclude headers and metadata.</p>
 {''.join(sections) or '<p>No violation examples recorded.</p>'}
-<details><summary>Exact suite settings</summary><pre>{rules}</pre></details>
-</body></html>"""
+<details><summary>Exact suite settings</summary><pre>{rules}</pre></details>"""

@@ -117,6 +117,62 @@ def _browser_button(data, folder):
         st.rerun()
 
 
+@st.fragment
+def _suite_picker(path, disabled):
+    """Changing the suite leaves pending column edits and the preview alone."""
+    from framework.criteria import STARTER
+    from framework.criteria_batch import configured_suite
+    from framework.criteria_store import SuiteError, SuiteStore
+
+    names = [STARTER.name]
+    try:
+        names.extend(SuiteStore().names())
+    except SuiteError as error:
+        st.warning(str(error))
+
+    try:
+        default = configured_suite(provision=False)
+        default = next((name for name in names if name.casefold() == default.casefold()), default)
+    except ValueError as error:
+        st.warning(str(error))
+        default = None
+
+    # A saved suite can itself be named "All suites". Keep the labels distinct.
+    all_label = "All suites"
+    while all_label in names:
+        all_label += " (combined)"
+    choices = {all_label: "", **{name: name for name in names}}
+    state = st.session_state
+    previous = state.get("home:manual-suite")
+    selected = previous[1] if previous and previous[0] == path else default
+    if selected not in choices.values():
+        label = f"{selected} (unavailable)" if selected else "Invalid server configuration"
+        while label in choices:
+            label += " (server)"
+        choices[label] = selected
+        if selected:
+            st.warning("This verification suite is unavailable. Choose another suite or export the explanation.")
+
+    # A changed server default should refresh an untouched selection on the next run.
+    options = list(choices)
+    choice = st.selectbox(
+        "Verification suite", options, index=list(choices.values()).index(selected),
+        key=f"home:export-suite:{path.stem}:{default}", disabled=disabled, width=400,
+        help="Choose one saved suite or all suites for this CSV. The initial selection comes from the server.",
+    )
+    suite = choices[choice]
+    state["home:manual-suite"] = (path, suite) if suite != default else None
+
+
+def _upload_source_path(name, parent, folder_name):
+    # The browser supplies display text only. It cannot select a server path.
+    if parent is not None:
+        return f"{parent / name} (assumed from export folder)"
+    if isinstance(folder_name, str) and folder_name and "/" not in folder_name:
+        return f"…/{folder_name}/{name} (partial, assumed from export folder)"
+    return "Unavailable (no export folder selected)"
+
+
 def export_controls(active, path, uploaded, upload_failed):
     state = st.session_state
     job = state.get("home:batch-job")
@@ -132,6 +188,8 @@ def export_controls(active, path, uploaded, upload_failed):
         state.pop("home:batch-job")
         job = None
 
+    if path:
+        _suite_picker(path, disabled=busy or not ready)
     request = state.pop("home:export-request", None)
     if local and ready and st.button("Export pages as HTML", key="home:export-local", disabled=busy):
         request = {"version": active.version}
@@ -159,7 +217,14 @@ def export_controls(active, path, uploaded, upload_failed):
         if job and job.private:
             _discard(job)
         # Only browser delivery needs a temporary copy under the session directory.
-        job = start_export(source, active, export_parent=parent)
+        selection = state.get("home:manual-suite")
+        suite = selection[1] if selection and selection[0] == path else None
+        source_path = None
+        if not local:
+            folder_name = request.get("folderName") if request.get("folder") else None
+            source_path = _upload_source_path(active.name, parent, folder_name)
+        job = start_export(source, active, export_parent=parent, criteria_suite=suite,
+                           source_path=source_path)
         state["home:batch-job"] = job
         job.private = not local and parent is None
         if job.private and request.get("folder"):
@@ -182,7 +247,8 @@ def export_controls(active, path, uploaded, upload_failed):
     if ready:
         bounds = active.seconds_range
         interval = f"{active.header.interval_column} {bounds[0]:g} – {bounds[1]:g}" if bounds else "all rows"
-        st.caption(f"HTML export · {len(active.selected)} applied columns · {interval}")
+        st.caption(f"HTML export · {len(active.selected)} applied columns · {interval}. "
+                   "Criteria Verification checks the entire original CSV, including unselected columns.")
 
     if job and (busy or current):
         from framework.batch_html import show_progress

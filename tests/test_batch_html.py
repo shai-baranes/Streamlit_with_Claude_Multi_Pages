@@ -30,7 +30,7 @@ def test_manual_export_reuses_applied_data_and_reserves_new_folder(tmp_path, mon
     parent = tmp_path
     if custom:
         parent = tmp_path / "my reports"
-        args.extend(["--export-pages-html", str(parent)])
+        args.extend(["--export-pages-html", str(parent), "--criteria-suite", "Startup only"])
     monkeypatch.setattr(sys, "argv", args)
     app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
     app.slider[0].set_range(1.0, 2.0)
@@ -68,6 +68,8 @@ def test_manual_export_reuses_applied_data_and_reserves_new_folder(tmp_path, mon
         assert not app.exception
     assert len(calls) == 2
     for settings, content in calls:
+        assert settings["source_path"] == str(source)
+        assert settings["criteria_suite"] is None
         assert settings["columns"] == ["Seconds", "Extra"]
         assert settings["range"] == (1.0, 2.0) and settings["rows"] == 2
         assert content == committed.source.read_bytes()
@@ -93,7 +95,11 @@ def test_manual_load_all_write_failure_allows_retry(tmp_path, monkeypatch):
         assert not app.button(key="home:export-local").disabled
 
 
-def test_upload_export_replaces_startup_destination_and_is_private(tmp_path, monkeypatch):
+@pytest.mark.parametrize("folder, expected", [
+    ("Flight logs", "…/Flight logs/same.csv (partial, assumed from export folder)"),
+    (None, "Unavailable (no export folder selected)"),
+])
+def test_upload_export_replaces_startup_destination_and_is_private(tmp_path, monkeypatch, folder, expected):
     from framework import page_export
 
     monkeypatch.setattr(data, "ROOT", tmp_path / "private")
@@ -117,23 +123,29 @@ def test_upload_export_replaces_startup_destination_and_is_private(tmp_path, mon
 
     def supervise(job, stream, settings):
         with stream:
-            (job.folder / "summary.txt").write_text("Finished")
+            settings["pages"] = []
+            batch_html._checkpoint(tmp_path, settings, {"current": None, "outcomes": {}}, complete=True)
             (job.folder / "Page.html").write_text("<p>Report</p>")
             (job.folder / "source.csv").write_text("private")
         job.done = True
         finished.set()
 
     monkeypatch.setattr(batch_html, "_supervise", supervise)
-    app.session_state["home:export-request"] = {"version": active.version, "folder": True}
+    app.session_state["home:export-request"] = {
+        "version": active.version, "folder": bool(folder), "folderName": folder,
+    }
     app.run()
     job = app.session_state["home:batch-job"]
-    assert job.private and job.transfer_id and job.folder.parent == active.source.parent
+    assert job.private and bool(job.transfer_id) == bool(folder) and job.folder.parent == active.source.parent
     assert not (tmp_path / "custom").exists()
     assert finished.wait(5) and job.done
     app.run()
     assert not app.exception and app.get("download_button")
     with ZipFile(BytesIO(page_export._archive(job.folder))) as saved:
         assert sorted(saved.namelist()) == ["streamlit_pages/Page.html", "streamlit_pages/summary.txt"]
+        summary = saved.read("streamlit_pages/summary.txt").decode("utf-8")
+        assert f"  - CSV source path: {expected}\n" in summary
+        assert str(tmp_path) not in summary
     app.button[0].click().run()
     assert not job.folder.exists()
 
@@ -183,7 +195,9 @@ def test_mac_upload_export_uses_chooser_and_preserves_previous_on_cancel(tmp_pat
         assert command == ["/usr/bin/osascript", "-", name] and name not in kwargs["input"]
         return SimpleNamespace(stdout=next(responses))
 
-    def export(source, dataset, *, export_parent):
+    def export(source, dataset, *, export_parent, criteria_suite, source_path):
+        assert source_path == f"{parent / name} (assumed from export folder)"
+        assert criteria_suite is None
         assert source == active.source and dataset.version == active.version
         folder = batch_html.reserve_output(export_parent)
         (folder / "summary.txt").write_text("Complete")
@@ -214,7 +228,9 @@ def test_remote_or_unavailable_mac_chooser_keeps_zip(tmp_path, monkeypatch, loca
         assert local, "Remote browser requested a desktop prompt"
         raise OSError("No GUI")
 
-    def export(source, dataset, *, export_parent):
+    def export(source, dataset, *, export_parent, criteria_suite, source_path):
+        assert source_path == "Unavailable (no export folder selected)"
+        assert criteria_suite is None
         assert export_parent is None
         folder = batch_html.reserve_output(source.parent)
         (folder / "summary.txt").write_text("Complete")
@@ -290,10 +306,11 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
     source = tmp_path / "startup.csv"
     source.write_text("Seconds,Other\n0,a\n1,b\n2,c\n")
     monkeypatch.setattr(sys, "argv", [*(str(source) if arg == "PATH" else arg for arg in args),
-                                     "--export-pages-html"])
+                                     "--export-pages-html", "--criteria-suite", "Selected suite"])
     calls = []
     monkeypatch.setattr(batch_html, "start_batch",
-                        lambda path, dataset, *, export_parent: calls.append((path, dataset, export_parent)))
+                        lambda path, dataset, *, export_parent, criteria_suite:
+                        calls.append((path, dataset, export_parent, criteria_suite)))
     app = AppTest.from_file(str(ROOT / "Load CSV.py")).run()
     if args == ("Load CSV.py", "PATH"):
         assert not calls
@@ -304,6 +321,7 @@ def test_applied_startup_projection_triggers_batch(tmp_path, monkeypatch, args):
     assert not app.exception and len(calls) == 1
     assert calls[0][0] == source
     assert calls[0][2] is None
+    assert calls[0][3] == "Selected suite"
     assert list(calls[0][1].frame) == ["Seconds", "Other"]
     app.run()
     app.file_uploader[0].set_value((source.name, b"Seconds,Other\n4,new\n", "text/csv")).run()
@@ -321,7 +339,7 @@ def test_direct_export_parent(tmp_path, monkeypatch, mode):
     source.parent.mkdir()
     source.write_text("Seconds\n1\n2\n")
     parent = source.parent if mode == "default" else tmp_path / "my reports" / "today"
-    args = ["Load CSV.py", "--csv_file", str(source), "--export-pages-html"]
+    args = ["Load CSV.py", "--csv_file", str(source.relative_to(tmp_path)), "--export-pages-html"]
     if mode == "relative":
         args.append(str(parent.relative_to(tmp_path)))
     elif mode == "absolute":
@@ -340,7 +358,9 @@ def test_direct_export_parent(tmp_path, monkeypatch, mode):
     while not job.done and time.monotonic() < deadline:
         time.sleep(0.05)
     assert job.done and not job.error
-    assert "HTML batch complete" in (job.folder / "summary.txt").read_text(encoding="utf-8")
+    summary = (job.folder / "summary.txt").read_text(encoding="utf-8")
+    assert "HTML batch complete" in summary
+    assert f"  - CSV source path: {source.resolve()}\n" in summary
     assert list(job.folder.glob("*.html"))
 
 
@@ -458,9 +478,10 @@ def test_batch_summary_preserves_release_and_csv_metadata(tmp_path, monkeypatch,
     assert job.folder.name == "streamlit_pages_2"
     summaries.append((job.folder / "summary.txt").read_text(encoding="utf-8"))
 
-    expected_metadata = "\n".join(f"  - {entry}" for entry in entries) or "  No recognized entries"
+    expected_metadata = "\n".join(f"  - {entry}" for entry in (f"CSV source path: {source}", *entries))
     for summary, status in zip(summaries, ("Exporting HTML", "HTML batch complete"), strict=True):
         assert summary.startswith(status + " · 0 of 0 pages processed\n")
+        assert summary.count("CSV source path:") == 1
         if interval:
             assert "Seconds elapsed interval: 0.01 to 0.01" in summary
         assert f"\n{application_version_caption()}\n\nCSV metadata:\n{expected_metadata}\n" in summary

@@ -15,6 +15,7 @@ from framework.criteria import (BLOCKED, DECIMAL_PRECISION, FAIL, PASS, STARTER,
 from framework.criteria_expression import (CODE_LIMIT, GROUP_REDUCTIONS, MESSAGE_LIMIT, SERIES_METHODS,
                                            STRING_METHODS, strip_debug_prints)
 from framework.criteria_store import SuiteError, authorize_deletion, deletion_password
+from framework.config import ELAPSED_COLUMN
 
 EXAMPLES = {
     "sampling": "Check the gap between consecutive timestamps. A 10 ms target with 10% tolerance accepts 9–11 ms.",
@@ -387,11 +388,24 @@ def edit_combinations(st, fields, prefix, dataset):
 
 
 def edit_custom_parameters(st, fields, prefix, dataset):
-    st.caption("Use df to read the original CSV in recorded order. The expression must return True or False.")
+    st.caption("Use df or df_full to read the original CSV in recorded order. The expression must return True or False.")
     with st.expander("Column names and Python examples"):
-        column = st.selectbox("Find a CSV column", dataset.available, index=None, key=prefix + "column_lookup")
+        columns = dataset.available
+        if dataset.header and dataset.header.report_time and ELAPSED_COLUMN not in columns:
+            columns = [*columns, ELAPSED_COLUMN]
+        column = st.selectbox("Find a CSV column", columns, index=None, key=prefix + "column_lookup")
         if column is not None:
             st.code(f"df[{json.dumps(column, ensure_ascii=False)}]", language="python")
+        st.markdown("**First matching time**")
+        st.code(
+            '# Preparation code\n'
+            'times = df_full[df_full["Power_1"] == "ON"]["Seconds elapsed"].tolist()\n\n'
+            '# Boolean expression\n'
+            'len(times) > 0 and times[0] <= 2',
+            language="python",
+        )
+        st.caption("Use times[-1] for the last match or times[:3] for up to three matches. "
+                   "Check the length before indexing to handle an empty list.")
         st.markdown("**Preparation example for 100 Hz sampling**")
         st.code(
             'dt_ms = (df["% Time"].diff().iloc[1:] * 1000).round(3)\n'

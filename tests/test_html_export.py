@@ -223,6 +223,9 @@ def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):
     data = json.loads(re.search(r'<script type="application/json">(.*?)</script>', report)[1])
     assert len(data["rows"]) == 300 and not data["hasSecondary"] and data["ocean"] is None
     assert data["initialState"] == {**view, "status": "paused"}
+    for key in ("projected_kmh", "actual_kmh"):
+        assert data["rows"][0][key] is None
+        assert data["rows"][17][key] > 0
 
 
 def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(monkeypatch):
@@ -247,6 +250,7 @@ def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(mon
     assert data["initialState"] == {**view, "status": "paused"}
     assert data["hasSecondary"] and len(data["rows"]) == 300
     assert data["rows"][0]["Seconds elapsed"] == 0.010
+    assert data["rows"][-1]["actual_kmh"] >= data["rows"][-1]["projected_kmh"] > 0
     assert data["rows"][-1]["Seconds elapsed"] == frame["Seconds elapsed"].max()
     assert all("Seconds" not in row for row in data["rows"])
     assert data["ocean"]["altitude_km"] == [0, 0, 0, 0]

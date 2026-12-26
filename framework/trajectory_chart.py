@@ -9,6 +9,7 @@ from framework.state import current_html_export
 from framework.trajectory import (
     SECONDARY_TRAJECTORY_COLUMNS,
     TRAJECTORY_COLUMNS,
+    VELOCITY_COLUMNS,
     trajectory_separation_meters,
 )
 
@@ -63,6 +64,12 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
   const altitude = parentElement.querySelector("#trajectory-altitude")
   const position = parentElement.querySelector("#trajectory-position")
   const frame = parentElement.querySelector("#trajectory-frame")
+  const projected = parentElement.querySelector("#trajectory-projected")
+  const actual = parentElement.querySelector("#trajectory-actual")
+  const velocityFormat = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 1, maximumFractionDigits: 1
+  })
+  const formatVelocity = value => Number.isFinite(value) ? velocityFormat.format(value) + "km/h" : "—"
   const progress = parentElement.querySelector("#trajectory-progress")
   const progressText = parentElement.querySelector("#trajectory-progress-text")
   const fps = parentElement.querySelector("#trajectory-fps")
@@ -97,6 +104,8 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     const elapsedText = `${current["Seconds elapsed"].toFixed(3)} s`
     elapsed.textContent = elapsedText
     altitude.textContent = `${Math.round(current.M_POS_ALT).toLocaleString()} m`
+    projected.textContent = formatVelocity(current.projected_kmh)
+    actual.textContent = formatVelocity(current.actual_kmh)
     position.textContent = `${current.M_POS_LAT.toFixed(4)}, ${current.M_POS_LONG.toFixed(4)}`
     frame.textContent = `${(player.state.index + 1).toLocaleString()} / ${rows.length.toLocaleString()}`
     progress.max = String(lastIndex)
@@ -466,6 +475,10 @@ _PLAYER_HTML = """
     <label><input id="trajectory-route-1" type="checkbox" checked /><span class="route-color route-one"></span>MMC flight trajectory</label>
     <label id="trajectory-route-2-label"><input id="trajectory-route-2" type="checkbox" checked /><span class="route-color route-two"></span>SMC flight trajectory</label>
     <label id="trajectory-ocean-label" hidden><input id="trajectory-ocean" type="checkbox" checked /><span class="route-color ocean-object"></span>Ocean</label>
+    <dl class="trajectory-velocities">
+      <dt>Projected velocity</dt><dd id="trajectory-projected"></dd>
+      <dt>Actual velocity</dt><dd id="trajectory-actual"></dd>
+    </dl>
   </div>
   <div class="trajectory-fps-control">
     <label for="trajectory-fps">Playback rate (frames per second)</label>
@@ -500,6 +513,8 @@ _PLAYER_CSS = """
 .trajectory-route-toggles { position: absolute; top: 3.4rem; right: .5rem; z-index: 101; display: grid; gap: .35rem; padding: .5rem .65rem; border: 1px solid var(--st-border-color); border-radius: .5rem; background: var(--st-background-color, #fff); color: var(--st-text-color); font-size: .74rem; }
 .trajectory-route-toggles label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
 .trajectory-route-toggles label[hidden] { display: none; }
+.trajectory-velocities { display: grid; grid-template-columns: auto auto; gap: .35rem .6rem; margin: .15rem 0 0; padding-top: .5rem; border-top: 1px solid var(--st-border-color, #cbd5e1); }
+.trajectory-velocities dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 8ch; white-space: nowrap; }
 .trajectory-route-toggles input { margin: 0; accent-color: var(--st-primary-color); }
 .route-color { width: .65rem; height: .65rem; border-radius: 50%; }.route-one { background: #2563eb; }.route-two { background: #7c3aed; }.ocean-object { border-radius: .15rem; background: #87CEEB; }
 .trajectory-fps-control select { width: 100%; padding: .3rem; border: 1px solid var(--st-border-color); border-radius: .35rem; background: var(--st-secondary-background-color); color: var(--st-text-color); cursor: pointer; }
@@ -608,7 +623,7 @@ def render_trajectory_player(
         export_view = simulation
     # JSON normalization converts pandas and NumPy scalar values for the frontend.
     has_secondary = all(column in route.columns for column in SECONDARY_TRAJECTORY_COLUMNS)
-    selected_columns = list(TRAJECTORY_COLUMNS)
+    selected_columns = [*TRAJECTORY_COLUMNS, *VELOCITY_COLUMNS]
     if has_secondary:
         route = route.copy()
         route["distance_m"] = trajectory_separation_meters(route)

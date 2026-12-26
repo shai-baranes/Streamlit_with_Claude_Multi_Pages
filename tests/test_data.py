@@ -17,6 +17,9 @@ def test_sample_regression():
     frame = data.load_projection('synthetic_sales_data_real_header.csv', ALWAYS_LOAD_COLUMNS)
     # The fixture has five stamp lines followed by the actual % Time header.
     expected = pd.read_csv('synthetic_sales_data_real_header.csv', skiprows=5, usecols=ALWAYS_LOAD_COLUMNS)
+    # The sample has padded power states. Import trims surrounding text whitespace.
+    for column in expected.filter(regex='^Power_'):
+        expected[column] = expected[column].str.strip()
     expected['Date'] = pd.to_datetime(expected.Date, dayfirst=True)
     expected = expected.sort_values('Date', kind='stable').reset_index(drop=True)
     pd.testing.assert_frame_equal(frame, expected)

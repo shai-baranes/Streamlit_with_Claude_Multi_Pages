@@ -15,10 +15,11 @@ import pandas as pd
 import psutil
 
 from framework.admin_runtime import check_cancelled
-from framework.config import MAX_FRAME_MB, MAX_PREVIEW, MAX_PROCESS_MB
+from framework.config import ELAPSED_COLUMN, MAX_FRAME_MB, MAX_PREVIEW, MAX_PROCESS_MB
 from framework.criteria_expression import (ExpressionError, Interpreter, PreparationPreview, format_debug_output,
                                            preview_preparation)
-from framework.data import Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source, trim_text_values
+from framework.data import (Dataset, INGEST_LOCK, _read_csv_chunks, inspect_source, numeric_elapsed_seconds,
+                            rounded_milliseconds, trim_text_values)
 
 PASS = "Pass"
 FAIL = "Fail"
@@ -1169,8 +1170,11 @@ def _custom_budget():
         yield frame_limit, check_budget
 
 
-def _custom_projection(program, available):
+def _custom_projection(program, header):
     # Read available branch inputs in the same scan, deferring missing ones until use.
+    available = set(header.columns)
+    if header.report_time:
+        available.add(ELAPSED_COLUMN)
     missing = sorted(program.required_columns.difference(available))
     if missing:
         raise ExpressionError("Missing columns · " + ", ".join(missing))
@@ -1182,7 +1186,7 @@ def _load_custom_preview(dataset, program, chunk_rows):
     with _custom_budget() as (frame_limit, check_budget):
         try:
             header = dataset.header or inspect_source(dataset.source)
-            columns = _custom_projection(program, set(header.columns))
+            columns = _custom_projection(program, header)
             check_budget()
             frame = _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget)
         except ExpressionError:
@@ -1224,10 +1228,9 @@ def _verify_user_defined(dataset, header, rules, chunk_rows):
     # Reuse identical projections and release each frame before building the next.
     results, rows = {}, None
     groups = {}
-    available = set(header.columns)
     for index, (rule, program) in rules.items():
         try:
-            columns = _custom_projection(program, available)
+            columns = _custom_projection(program, header)
         except ExpressionError as error:
             results[index] = rule.result(str(error), blocked=True)
             continue
@@ -1254,11 +1257,19 @@ def _verify_user_defined(dataset, header, rules, chunk_rows):
 
 def _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget):
     chunks, rows, size = [], 0, 0
+    derive_elapsed = ELAPSED_COLUMN in columns and ELAPSED_COLUMN not in header.columns
+    inputs = columns
+    if derive_elapsed:
+        inputs = tuple(dict.fromkeys(header.report_time if c == ELAPSED_COLUMN else c for c in columns))
     # A column is needed for pandas to count rows when only len(df) is used.
-    with INGEST_LOCK, _verification_chunks(dataset, header, columns or header.columns[:1], chunk_rows) as reader:
+    with INGEST_LOCK, _verification_chunks(dataset, header, inputs or header.columns[:1], chunk_rows) as reader:
         for frame in reader:
             rows += len(frame)
             if columns:
+                if derive_elapsed:
+                    frame[ELAPSED_COLUMN] = numeric_elapsed_seconds(frame[header.report_time])
+                    if header.report_time not in columns:
+                        del frame[header.report_time]
                 size += int(frame.memory_usage(deep=True).sum())
                 if size > frame_limit:
                     raise ExpressionError("Referenced CSV columns exceed the user-defined input size limit.")
@@ -1270,6 +1281,12 @@ def _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_b
     del chunks
     for column in data:
         check_budget()
+        if derive_elapsed and column == ELAPSED_COLUMN:
+            # Use the complete file's earliest valid reading, including later chunks.
+            readings = data[column].to_numpy(dtype=float)
+            origin = data[column].min()
+            data[column] = rounded_milliseconds(readings, origin) / 1000 if pd.notna(origin) else np.nan
+            continue
         text = trim_text_values(data[column])
         number = pd.to_numeric(text, errors="coerce")
         # Infer from the entire column so chunk boundaries cannot change the dtype.

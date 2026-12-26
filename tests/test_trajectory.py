@@ -108,6 +108,51 @@ def test_preparation_coerces_sorts_filters_and_reduces():
     assert result.frame["Seconds elapsed"].tolist() == [1.0, 5.0]
 
 
+def test_mmc_velocity_counts_turns_and_climbs_between_retained_frames():
+    # Fly 40 m out and back with a 30 m climb then descent on each leg.
+    frame = pd.DataFrame({
+        "Seconds elapsed": [0, .5, 1], "M_POS_LONG": 35,
+        "M_POS_LAT": [32, 32 + np.degrees(40 / 6_371_000), 32], "M_POS_ALT": [100, 130, 100],
+    })
+    result = prepare_trajectory(frame, max_frames=2).frame
+    assert result[["projected_kmh", "actual_kmh"]].iloc[0].isna().all()
+    assert result.projected_kmh.iloc[-1] == pytest.approx(288)
+    assert result.actual_kmh.iloc[-1] == pytest.approx(360)
+
+
+def test_mmc_velocity_uses_full_precision_and_prorates_the_window():
+    frame = pd.DataFrame({
+        "%  Time": ["50", "50.2004", "51.0004", "54.0004"],
+        "Seconds elapsed": [0, .2, 1, 4],
+        "M_POS_LONG": 35, "M_POS_LAT": 32, "M_POS_ALT": [100, 120.04, 120.04, 270.04],
+    })
+    route = prepare_trajectory(frame).frame
+    assert route.projected_kmh.iloc[1:].tolist() == [0, 0, 0]
+    # First climb at 100 m/s, then only 0.2 s of climb in the last second.
+    assert route.actual_kmh.iloc[1:].tolist() == pytest.approx([360, 72, 180])
+
+
+def test_mmc_velocity_weights_irregular_samples_by_elapsed_time():
+    # The last second contains half the first leg and the entire second leg.
+    frame = pd.DataFrame({
+        "Seconds elapsed": [0, .8, 1.4], "M_POS_LONG": 35,
+        "M_POS_LAT": 32, "M_POS_ALT": [100, 180, 120],
+    })
+    route = prepare_trajectory(frame).frame
+    assert route.actual_kmh.iloc[-1] == pytest.approx((40 + 60) * 3.6)
+
+
+def test_mmc_velocity_skips_invalid_and_repeated_times():
+    frame = pd.DataFrame({
+        "% Time": ["1", "1", "bad", "2", "3"],
+        "Seconds elapsed": [0, 0, .5, 1, 2], "M_POS_LONG": 35, "M_POS_LAT": 32,
+        "M_POS_ALT": [100, 500, 900, 110, 110],
+    })
+    route = prepare_trajectory(frame).frame
+    assert route.actual_kmh.iloc[:3].isna().all()
+    assert route.actual_kmh.iloc[3:].tolist() == pytest.approx([36, 0])
+
+
 def test_preparation_keeps_complete_secondary_route_on_shared_frames():
     frame = pd.DataFrame(
         {
@@ -118,7 +163,8 @@ def test_preparation_keeps_complete_secondary_route_on_shared_frames():
     )
     result = prepare_trajectory(frame)
     assert list(result.frame.columns) == [
-        "Seconds elapsed", "M_POS_LONG", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS
+        "Seconds elapsed", "M_POS_LONG", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS,
+        "projected_kmh", "actual_kmh",
     ]
     assert result.frame["Seconds elapsed"].tolist() == [0, 1]
     assert result.frame["smc_pos_alt"].tolist() == [600, 1100]

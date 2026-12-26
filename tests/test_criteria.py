@@ -1381,6 +1381,68 @@ def custom_rule(expression, *, preparation="", message="Custom check failed.", n
     })
 
 
+def test_custom_first_matching_elapsed_time_uses_full_sample():
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))
+    lookup = "df_full[df_full['Power_1'] == 'ON']['Seconds elapsed'].tolist()"
+    assert "Power_1" not in active.frame and active.frame["Seconds elapsed"].min() == 10
+    preview = criteria.run_preparation(active, f"first_on = {lookup}[0]", chunk_rows=17)
+    assert preview.error is None and "first_on = 1.2 " in preview.output
+    rule = custom_rule(f"{lookup}[0] <= 2")
+    result, _ = criteria.run_draft_criterion(active, rule)
+    assert result.status == PASS
+    report = verify(active, replace(STARTER, criteria=(rule,)))
+    assert report.status == PASS and report.rows == 1501
+    assert "df_full" in render_report(report)
+
+
+def test_custom_lists_keep_order_and_use_full_file_origin(tmp_path):
+    active = dataset(tmp_path, "% Time,Power_1\n13.0005,ON\n12,OFF\n13.0005,ON\n10,ON\n11,ON\n")
+    code = """mask = df_full["Power_1"] == "ON"
+times = df[mask]["Seconds elapsed"].tolist()
+last = times[-1]
+first_two = times[:2]
+backwards = times[::-2]"""
+    preview = criteria.run_preparation(active, code, chunk_rows=1)
+    assert preview.error is None and "times = [3.001, 3.001, 0.0, 1.0]" in preview.output
+    rule = custom_rule(
+        'len(times) == 4 and last == 1 and first_two[1] == 3.001 and backwards[-1] == 3.001 '
+        'and df_full.loc[mask, "% Time"].tolist()[0] == 13.0005 and len(df_full) == 5',
+        preparation=code,
+    )
+    assert verify(active, replace(STARTER, criteria=(rule,)), chunk_rows=2).status == PASS
+
+
+def test_custom_list_empty_guard_index_errors_and_source_precedence(tmp_path):
+    active = dataset(tmp_path, "% Time,Seconds elapsed,State\n10,99,OFF\n20,2,OFF\n")
+    code = 'times = df_full[df_full["State"] == "ON"]["Seconds elapsed"].tolist()'
+    preview = criteria.run_preparation(active, code + "\nfirst = times[0]")
+    assert "times = []" in preview.output
+    assert "Preparation code, line 2" in preview.error and "out of range" in preview.error
+    rules = (
+        custom_rule("times[0] <= 2", preparation=code, name="Missing position"),
+        custom_rule("len(times) > 0 and times[0] <= 2", preparation=code, name="Guarded"),
+        custom_rule('len(times[:3]) == 0 and df_full["Seconds elapsed"].tolist()[0] == 99',
+                    preparation=code, name="Supplied time"),
+        custom_rule("df_full[-1] == 2", preparation='df_full = df["Seconds elapsed"].tolist()', name="Local"),
+        custom_rule('times[-3] == 1', preparation='times = df["Seconds elapsed"].tolist()', name="Bad negative"),
+    )
+    run = verify(active, replace(STARTER, criteria=rules))
+    assert [r.status for r in run.results] == [BLOCKED, FAIL, PASS, PASS, BLOCKED]
+    assert "Boolean expression, line 1" in run.results[0].observed
+    assert "out of range" in render_report(run)
+
+
+def test_custom_list_preview_and_message_are_bounded(tmp_path):
+    active = dataset(tmp_path, "Seconds,State\n" + "".join(f"{i},ON\n" for i in range(27)), ["Seconds"])
+    code = 'states = df_full["State"].tolist()'
+    preview = criteria.run_preparation(active, code)
+    assert "… (+7 more)] (list · 27 values)" in preview.output
+    rule = custom_rule('states[26] != "ON"', preparation=code, message="Found {states}")
+    result, _ = criteria.run_draft_criterion(active, rule)
+    assert result.status == FAIL and "… (+7 more)" in result.observed
+
+
 def test_custom_criterion_across_chunks_and_projection(tmp_path):
     active = dataset(
         tmp_path,
@@ -1696,6 +1758,9 @@ passed = True'''
     ('df["Power_1" == "ON"', "", "Failure", "Boolean expression, line"),
     ("True", "import pandas", "Failure", "Preparation code, line 1"),
     ("len(df) > 0", 'df["Power_1"] = "ON"', "Failure", "Preparation code, line 1"),
+    ('df_full["Power_1"].tolist().pop() == 0', "", "Failure", ".pop() is unsupported"),
+    ('len(df_full["Power_1"].tolist(1)) > 0', "", "Failure", ".tolist() takes"),
+    ('df_full["Power_1"].tolist()[0].__class__', "", "Failure", "Unsupported syntax"),
     ('len(pd.read_csv("unavailable.csv")) > 0', "", "Failure", ".read_csv() is unsupported"),
     ('df["Power_1"].map(str).all()', "", "Failure", "Unknown name 'str'"),
     ('df["Power_1"].str.contains(".*", regex=True).any()', "", "Failure", "positional arguments"),
@@ -1900,6 +1965,7 @@ def test_custom_editor_testing_and_save_reopen(tmp_path, monkeypatch):
     app.run()
     widget(app, "button", "Add criterion").click().run()
     widget(app, "selectbox", "Criterion template").select("custom").run()
+    assert "Seconds elapsed" in widget(app, "selectbox", "Find a CSV column").options
     widget(app, "selectbox", "Find a CSV column").select("Power_1").run()
     assert any(item.value == 'df["Power_1"]' for item in app.code)
     widget(app, "text_area", "Preparation code").set_value(

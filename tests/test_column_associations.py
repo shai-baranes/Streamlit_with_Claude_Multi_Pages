@@ -40,15 +40,15 @@ def test_many_to_many_and_header_resolution(store):
     # The exact unloaded header takes priority over the loaded case variant.
     matches = resolve_columns(
         ["M_POS_ALT", "smc_pos_alt", "gps_x", "missing", "Mixed"],
-        ["M_POS_ALT", "smc_pos_alt", "smc_pos_alt", "GPS_X", "MIXED", "mixed"],
-        ["M_POS_ALT", "smc_pos_alt", "GPS_X", "mixed"],
+        ["M_POS_ALT", "smc_pos_alt", "SMC_POS_ALT", "GPS_X", "MIXED", "mixed"],
+        ["M_POS_ALT", "SMC_POS_ALT", "GPS_X", "mixed"],
     )
     assert matches.loaded == ("M_POS_ALT", "GPS_X")
     assert matches.unloaded == ("smc_pos_alt",)
     assert matches.missing == ("missing",)
     assert matches.ambiguous == (("Mixed", ("MIXED", "mixed")),)
     assert resolve_columns(["Mixed"], ["MIXED", "mixed"], ["mixed"], {"Mixed": "mixed"}).loaded == ("mixed",)
-    assert resolve_columns(["smc_pos_alt"], ["smc_pos_alt"], ["smc_pos_alt"]).loaded == ("smc_pos_alt",)
+    assert resolve_columns(["smc_pos_alt"], ["SMC_POS_ALT"], ["SMC_POS_ALT"]).loaded == ("SMC_POS_ALT",)
 
 
 def test_protected_edits_current_password_and_overlapping_rows(store):
