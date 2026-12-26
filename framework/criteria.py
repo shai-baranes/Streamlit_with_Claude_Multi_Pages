@@ -1255,6 +1255,14 @@ def _verify_user_defined(dataset, header, rules, chunk_rows):
     return results, rows
 
 
+def original_event_frame(dataset: Dataset, columns) -> pd.DataFrame:
+    """Give trusted flight definitions the same bounded, source-order inputs as criteria."""
+    header = dataset.header or inspect_source(dataset.source)
+    with _custom_budget() as (frame_limit, check_budget):
+        check_budget()
+        return _custom_dataframe(dataset, header, columns, 10_000, frame_limit, check_budget)
+
+
 def _custom_dataframe(dataset, header, columns, chunk_rows, frame_limit, check_budget):
     chunks, rows, size = [], 0, 0
     derive_elapsed = ELAPSED_COLUMN in columns and ELAPSED_COLUMN not in header.columns

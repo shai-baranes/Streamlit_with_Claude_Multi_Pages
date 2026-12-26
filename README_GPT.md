@@ -177,6 +177,42 @@ controls, and the aircraft separation warning work offline in a
 WebGL-capable browser. The file includes the flight coordinates for up to
 300 playback frames and the four corners of the ocean surface when available.
 
+### Mark events on the 3D flight paths
+
+Trusted server maintainers can edit `trajectory_annotations.py` in the project
+root. The file runs with the server's Python permissions. All definitions are
+disabled by default. Uncomment the sample function and restart Streamlit to
+mark the first recorded ON reading on the MMC trajectory.
+
+```python
+@event(columns=["Power_1"])
+def power_on(df_full, add_annotation):
+    t_event = df_full[df_full["Power_1"] == "ON"]["Seconds elapsed"].tolist()[0]
+    add_annotation(t_event, "MMC", "Power ON")
+```
+
+Declare the CSV columns each function needs. The framework supplies
+`Seconds elapsed` and all original rows in file order, even for hidden columns
+and a narrowed time interval. It reads the declared fields together using
+the same elapsed clock, type conversion, and input limits as custom criteria.
+Each function can use Python helpers, pandas, and multiple calls to
+`add_annotation(seconds, trajectory, text)`. Use `MMC` or `SMC` for the route.
+Keep data local to each function. The player accepts up to `DASHBOARD_MAX_POINTS`
+events per displayed flight (10,000 by default). Use short labels and mark
+transitions to keep nearby events readable.
+
+When playback reaches an event, a colored vertical line and label mark its
+position. Events between frames use the elapsed fraction along the displayed
+segment. Rewind before the event or hide its route to hide the label and line.
+Events outside the displayed time range stay hidden. On the sample CSV,
+the first ON reading occurs at 1.200 s, so a 10–12 s view omits that mark.
+
+Expand **Some flight annotations were skipped** to see missing fields,
+unavailable aircraft, invalid inputs, and calculation errors. Other definitions
+continue to run. Both manual and bulk HTML reports include the calculated
+events and warnings for offline playback. Treat labels and warnings as report
+content when sharing a file.
+
 ## Verify CSV criteria
 
 Open **Criteria Verification**, choose a suite, and click **Run verification**.

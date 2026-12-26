@@ -48,6 +48,21 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
   player.datasetIdentity = data.datasetIdentity
   const rows = data.rows
   const hasSecondary = data.hasSecondary
+  const warnings = parentElement.querySelector("#trajectory-skipped")
+  warnings.hidden = !data.skipped?.length
+  warnings.querySelector("ul").replaceChildren(...(data.skipped || []).map(reason => {
+    const item = document.createElement("li")
+    item.textContent = reason
+    return item
+  }))
+  const palette = ["#b42318", "#006b52", "#9d174d", "#92400e", "#155e75", "#3f6212"]
+  const events = (data.events || []).map((event, index) => ({
+    ...event, color: palette[index % palette.length],
+    // Stagger consecutive labels for aircraft flying close together.
+    offset: -52 - 76 * (index % 3),
+    // Plotly interprets annotation text as markup, including text derived from CSV cells.
+    text: event.text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  }))
   const lastIndex = Math.max(0, rows.length - 1)
   player.state.index = Math.min(Math.max(Math.trunc(Number(player.state.index) || 0), 0), lastIndex)
   player.state.fps = Math.min(Math.max(Number(player.state.fps) || 5, 1), 10)
@@ -138,6 +153,23 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
     pauseButton.classList.toggle("is-active", paused)
     playButton.setAttribute("aria-pressed", String(playing))
     pauseButton.setAttribute("aria-pressed", String(paused))
+  }
+
+  function visibleAnnotations() {
+    const labels = []
+    for (const event of events) {
+      // The backend found the first frame at or after the event using full precision.
+      if (event.frame > player.state.index) continue
+      if (!(event.trajectory === "MMC" ? player.state.showRoute1 : player.state.showRoute2)) continue
+      // Keep the vertical leader attached to the 3D point through camera changes.
+      labels.push({
+        x: event.x, y: event.y, z: event.z, text: event.text,
+        showarrow: true, ax: 0, ay: event.offset, arrowhead: 0, arrowwidth: 3,
+        arrowcolor: event.color, bgcolor: event.color, borderpad: 4, bordercolor: "#ffffff",
+        font: {size: 12, color: "#ffffff"}, captureevents: false,
+      })
+    }
+    return labels
   }
 
   async function renderPlot() {
@@ -272,6 +304,7 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
       // Reserve the plot's left margin for one vertical manipulation toolbar.
       modebar: {orientation: "v"},
       scene: {
+        ...(events.length ? {annotations: visibleAnnotations()} : {}),
         xaxis: {title: {text: "Longitude (°)"}},
         yaxis: {title: {text: "Latitude (°)"}},
         zaxis: {title: {text: "Altitude (km)"}},
@@ -462,6 +495,10 @@ async function renderFlightPlayer({data, parentElement, setStateValue, setTrigge
 """
 
 _PLAYER_HTML = """
+<details id="trajectory-skipped" hidden>
+  <summary>⚠ Some flight annotations were skipped</summary>
+  <ul></ul>
+</details>
 <div class="trajectory-metrics">
   <div><span>Status</span><strong id="trajectory-status"></strong></div>
   <div><span>Seconds elapsed</span><strong id="trajectory-elapsed"></strong></div>
@@ -507,6 +544,9 @@ _PLAYER_HTML = """
 """
 
 _PLAYER_CSS = """
+#trajectory-skipped { color: var(--st-text-color); border-left: 4px solid #d97706; padding: .4rem .75rem; }
+#trajectory-skipped summary { cursor: pointer; font-weight: 600; }
+#trajectory-skipped ul { max-height: 6rem; overflow: auto; overflow-wrap: anywhere; margin: .35rem 0; }
 .trajectory-graph-stage { position: relative; min-width: 0; }
 .trajectory-controls { position: absolute; left: 4px; bottom: 8px; z-index: 100; display: flex; flex-direction: column; gap: .45rem; margin: 0; width: 5.4rem; }
 .trajectory-fps-control { position: absolute; left: calc(4px + 1.5rem); bottom: 27.4rem; z-index: 101; display: grid; gap: .3rem; width: 9.5rem; padding: .5rem; border: 1px solid var(--st-border-color); border-radius: .5rem; background: var(--st-background-color, #fff); color: var(--st-text-color); font-size: .72rem; }
@@ -594,6 +634,8 @@ def flight_export_view(dataset_identity: str, key: str = TRAJECTORY_COMPONENT_KE
 def render_trajectory_player(
     route: pd.DataFrame,
     *,
+    events=(),
+    skipped=(),
     ocean: dict | None = None,
     dataset_identity: str | None = None,
     export_view: dict | None = None,
@@ -632,6 +674,8 @@ def render_trajectory_player(
     rows = json.loads(route[selected_columns].to_json(orient="records"))
     data = {
         "rows": rows,
+        "events": events,
+        "skipped": skipped,
         "hasSecondary": has_secondary,
         "ocean": ocean,
         "initialState": simulation if export_view is None else export_view,
@@ -652,7 +696,9 @@ def render_trajectory_player(
 
     if report is not None and export_view is not None:
         # Reuse the bounded rows and ocean prepared for the live mount.
-        export_data = {name: data[name] for name in ("rows", "hasSecondary", "ocean", "defaultCamera")}
+        export_data = {name: data[name] for name in (
+            "rows", "hasSecondary", "ocean", "defaultCamera", "events", "skipped"
+        )}
         export_data["initialState"] = {**export_view, "status": "paused"}
         report.component(
             "renderFlightPlayer", export_data, html=_PLAYER_HTML,

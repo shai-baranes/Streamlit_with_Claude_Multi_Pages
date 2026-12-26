@@ -9,6 +9,7 @@ from framework.trajectory import (
     dataset_trajectory,
     trajectory_identity,
 )
+from framework.trajectory_annotations import trajectory_annotations
 from framework.trajectory_chart import (
     flight_export_view,
     render_trajectory_player,
@@ -86,8 +87,11 @@ if prepared.reduced:
 
 # Playback and Plotly interaction share one browser component, so frame updates cannot
 # remount the chart or replace a camera chosen with any of Plotly's manipulation modes.
+events, skipped = trajectory_annotations(dataset, trajectory)
 render_trajectory_player(
     trajectory,
+    events=events,
+    skipped=skipped,
     ocean=ocean_surface(trajectory),
     dataset_identity=identity,
     export_view=export_view,
