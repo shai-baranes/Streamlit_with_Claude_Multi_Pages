@@ -74,6 +74,23 @@ def group_index(value):
     return value.index
 
 
+def group_lookup(series, key, *, default=...):
+    if not grouped_kind(series):
+        raise ExpressionError("Use .loc or .get() on a grouped result, such as df.groupby('State').size().")
+    labels = key if isinstance(key, tuple) else (key,)
+    if any(not pd.api.types.is_scalar(label) for label in labels):
+        raise ExpressionError("Use a single group label or a tuple of labels.")
+    # Let pandas distinguish missing keys, partial matches, and empty tuples.
+    if default is not ...:
+        return series.get(key, default)
+    try:
+        return series.loc[key]
+    except KeyError:
+        raise ExpressionError(f"Group key {str(key)[:160]!r} was not found.") from None
+    except pd.errors.IndexingError as error:
+        raise ExpressionError(str(error)[:220]) from None
+
+
 def group_call(groups, method):
     if isinstance(groups, DataFrameGroupBy) and method != "size":
         raise ExpressionError(f'Select a column before .{method}(), such as groups["Temperature"].{method}().')
@@ -227,6 +244,47 @@ def index_value(value):
     raise ExpressionError("A row position must be an integer.")
 
 
+@dataclass(frozen=True, eq=False)
+class FilteredFrame:
+    """Keep only the selected labels until a calculation needs column data."""
+
+    source: pd.DataFrame
+    index: pd.Index
+
+    def __len__(self):
+        return len(self.index)
+
+    def __getitem__(self, column):
+        return self.source[column].loc[self.index]
+
+    def preview(self):
+        unit = "row" if len(self) == 1 else "rows"
+        lines = [f"DataFrame · {len(self):,} {unit}"]
+        if len(self):
+            sample = self.source.loc[self.index[:MESSAGE_VALUE_LIMIT]]
+            lines.append(" | ".join(map(str, sample.columns)))
+            for row in sample.itertuples(index=False, name=None):
+                lines.append(" | ".join(value_label(item, quote=False) for item in row))
+            if len(self) > len(sample):
+                lines.append(f"… (+{len(self) - len(sample):,} more rows)")
+        return "\n".join(lines)
+
+
+def filter_frame(frame, mask, check_budget):
+    if not is_mask(mask):
+        raise ExpressionError("Use a boolean Series to filter DataFrame rows.")
+    # A mask from the original CSV can also select rows in a smaller result.
+    index = frame.index
+    check_budget(len(index) * 9)
+    if not mask.index.equals(index):
+        if not mask.index.is_unique or not index.isin(mask.index).all():
+            raise ExpressionError("The boolean mask must cover every row label in the DataFrame.")
+        mask = mask.reindex(index)
+    labels = index[mask.to_numpy(dtype=bool, na_value=False)]
+    source = frame.source if isinstance(frame, FilteredFrame) else frame
+    return FilteredFrame(source, labels)
+
+
 def select_rows(values, rows, positional, check_budget):
     if not positional and isinstance(values, list):
         if isinstance(rows, slice):
@@ -375,13 +433,13 @@ def debug_print(statement):
 
 
 def print_edits(statements, *, nested=False):
-    # A branch made entirely of debug prints still needs a statement after saving.
+    # Branches and loop bodies containing only prints still need a statement after saving.
     needs_pass = nested and all(debug_print(statement) is not None for statement in statements)
     for statement in statements:
         if debug_print(statement) is not None:
             yield statement, "pass" if needs_pass else ""
             needs_pass = False
-        elif isinstance(statement, ast.If):
+        elif isinstance(statement, (ast.If, ast.For)):
             yield from print_edits(statement.body, nested=True)
             yield from print_edits(statement.orelse, nested=True)
 
@@ -499,6 +557,8 @@ def debug_item(value):
 
 def debug_value(value, *, annotated=True):
     kind = type(value).__name__
+    if isinstance(value, FilteredFrame):
+        return value.preview()
     if isinstance(value, (DataFrameGroupBy, SeriesGroupBy)):
         return f"{kind} · Use a grouped reduction or .size() to view results."
     if isinstance(value, str) and not annotated:
@@ -536,10 +596,11 @@ class Evaluation:
     frame: pd.DataFrame
     names: dict
     check_budget: Callable[..., None]
+    debug_length: int = 0
 
     def lookup(self, name, location):
         if name not in self.names:
-            raise ExpressionError(f"{name!r} was not assigned in the selected branch.", location=location)
+            raise ExpressionError(f"{name!r} was not assigned on this execution path.", location=location)
         return self.names[name]
 
     def require_columns(self, names):
@@ -628,6 +689,7 @@ class Interpreter:
         self.in_branch = False
         self.has_prints = False
         self.names = set()
+        self.frames = set()
         self.frame_groups = set()
         self.label = "Preparation code"
 
@@ -647,7 +709,7 @@ class Interpreter:
                 if error.located:
                     raise
                 raise ExpressionError(str(error), location=location) from None
-            except (ArithmeticError, IndexError, KeyError, TypeError, ValueError) as error:
+            except (ArithmeticError, IndexError, KeyError, TypeError, ValueError, pd.errors.IndexingError) as error:
                 # Bound diagnostic strings and keep implementation tracebacks out of results.
                 raise ExpressionError(str(error)[:220], location=location) from None
 
@@ -669,9 +731,33 @@ class Interpreter:
 
         return self.action(node, read if self.in_branch else run)
 
-    def is_frame(self, node):
-        # Existing suites may have assigned their own local variable named df_full.
+    def is_source(self, node):
+        # Older suites can shadow df_full with a local variable.
         return isinstance(node, ast.Name) and (node.id == "df" or (node.id == "df_full" and node.id not in self.names))
+
+    def is_frame(self, node):
+        match node:
+            case ast.Name(id=name):
+                return self.is_source(node) or name in self.frames
+            case ast.Subscript(value=target, slice=key):
+                return self.is_frame(target) and not isinstance(key, ast.Constant)
+            case ast.IfExp(body=body, orelse=other):
+                return self.is_frame(body) or self.is_frame(other)
+            case _:
+                return False
+
+    def frame_reader(self, node):
+        if self.is_source(node):
+            return lambda ctx: ctx.frame
+        read = self.expression(node)
+
+        def resolve(ctx):
+            result = read(ctx)
+            if not isinstance(result, FilteredFrame):
+                raise ExpressionError("Expected a filtered DataFrame.")
+            return result
+
+        return resolve
 
     def is_frame_group(self, node):
         match node:
@@ -701,7 +787,17 @@ class Interpreter:
                 raise self.error(node, "Use only sort=True or False and dropna=True or False with df.groupby().")
             options[keyword.arg] = keyword.value.value
         names = (keys,) if isinstance(keys, str) else keys
-        return self.column_action(node, names, lambda ctx: ctx.frame.groupby(keys, **options))
+        read = self.frame_reader(node.func.value)
+
+        def group(ctx):
+            frame = read(ctx)
+            if isinstance(frame, FilteredFrame):
+                # GroupBy needs a pandas frame only when the grouping executes.
+                ctx.check_budget(len(frame) * 8 * (len(frame.source.columns) + 1))
+                frame = frame.source.loc[frame.index]
+            return frame.groupby(keys, **options)
+
+        return self.column_action(node, names, group)
 
     def condition(self, node):
         test = self.expression(node)
@@ -740,20 +836,24 @@ class Interpreter:
             case ast.Set(elts=items):
                 values = [self.expression(item) for item in items]
                 return self.action(node, lambda ctx: make_set(tuple(value(ctx) for value in values), ctx.check_budget))
-            case ast.Subscript(value=frame, slice=column) if self.is_frame(frame):
-                name = self.read_column(column)
-                return self.column_action(node, (name,), lambda ctx: ctx.frame[name])
-            # Compile both spellings to a single filtered column so the mask
-            # never makes a copy of the other referenced columns.
+            # Keep the direct single-column path for inline filters.
             case (ast.Subscript(value=ast.Attribute(value=frame, attr="loc"),
                                 slice=ast.Tuple(elts=[mask, column]))
                   | ast.Subscript(value=ast.Subscript(value=frame, slice=mask),
                                   slice=ast.Constant(value=str()) as column)) if self.is_frame(frame):
                 name = self.read_column(column)
+                read = self.frame_reader(frame)
                 rows = self.expression(mask)
                 return self.column_action(
-                    node, (name,), lambda ctx: select_rows(ctx.frame[name], rows(ctx), False, ctx.check_budget)
+                    node, (name,), lambda ctx: select_rows(read(ctx)[name], rows(ctx), False, ctx.check_budget)
                 )
+            case ast.Subscript(value=frame, slice=column) if self.is_frame(frame):
+                read = self.frame_reader(frame)
+                if isinstance(column, ast.Constant):
+                    name = self.read_column(column)
+                    return self.column_action(node, (name,), lambda ctx: read(ctx)[name])
+                rows = self.expression(column)
+                return self.action(node, lambda ctx: filter_frame(read(ctx), rows(ctx), ctx.check_budget))
             case ast.Subscript(value=target, slice=column) if self.is_frame_group(target):
                 groups, name = self.expression(target), self.read_column(column)
 
@@ -764,11 +864,19 @@ class Interpreter:
                     return group[name]
 
                 return self.column_action(node, (name,), grouped_column)
+            case ast.Subscript(value=ast.Attribute(value=target, attr="loc"), slice=selection):
+                receiver = self.expression(target)
+                key = self.group_key(selection)
+                return self.action(node, lambda ctx: group_lookup(receiver(ctx), key(ctx)))
             case ast.Subscript(value=target, slice=selection):
                 positional = isinstance(target, ast.Attribute) and target.attr == "iloc"
                 values = self.expression(target.value if positional else target)
                 rows = self.index_expression(selection)
                 return self.action(node, lambda ctx: select_rows(values(ctx), rows(ctx), positional, ctx.check_budget))
+            case ast.Attribute(value=frame, attr="empty") if self.is_frame(frame):
+                read = self.frame_reader(frame)
+                # A row-only check can have zero projected columns even with matching rows.
+                return self.action(node, lambda ctx: len(read(ctx)) == 0)
             case ast.Attribute(value=target, attr="index"):
                 values = self.expression(target)
                 return self.action(node, lambda ctx: group_index(values(ctx)))
@@ -799,6 +907,13 @@ class Interpreter:
                 raise self.error(node, "Use f-strings directly inside print() in preparation code.")
         raise self.error(node, f"Unsupported syntax ({type(node).__name__}).")
 
+    def group_key(self, node):
+        # Loop labels can supply individual components of a multi-column key.
+        if isinstance(node, ast.Tuple):
+            parts = [self.expression(item) for item in node.elts]
+            return lambda ctx: tuple(part(ctx) for part in parts)
+        return self.expression(node)
+
     def index_expression(self, node):
         if not isinstance(node, ast.Slice):
             return self.expression(node)
@@ -811,6 +926,13 @@ class Interpreter:
         match function:
             case ast.Attribute(value=frame, attr="groupby") if self.is_frame(frame):
                 return self.groupby(node)
+            case ast.Attribute(value=target, attr="get"):
+                if node.keywords or len(node.args) not in (1, 2):
+                    raise self.error(node, "Use groups.get(key) or groups.get(key, default).")
+                receiver = self.expression(target)
+                key = self.group_key(node.args[0])
+                fallback = self.expression(node.args[1]) if len(node.args) == 2 else lambda ctx: None
+                return self.action(node, lambda ctx: group_lookup(receiver(ctx), key(ctx), default=fallback(ctx)))
             case ast.Attribute(value=target, attr="agg"):
                 if (node.keywords or len(node.args) != 1 or not isinstance(node.args[0], ast.Name)
                         or node.args[0].id != "set" or "set" in self.names):
@@ -818,7 +940,7 @@ class Interpreter:
                 receiver = self.expression(target)
                 return self.action(node, lambda ctx: group_sets(receiver(ctx), ctx.check_budget))
         if (isinstance(function, ast.Name) and function.id == "len" and not node.keywords
-                and len(node.args) == 1 and self.is_frame(node.args[0])):
+                and len(node.args) == 1 and self.is_source(node.args[0])):
             return lambda ctx: len(ctx.frame)
         args = [self.expression(argument) for argument in node.args]
         if isinstance(function, ast.Name) and function.id == "set" and "set" not in self.names:
@@ -909,13 +1031,20 @@ class Interpreter:
         line = self.action(call, lambda ctx: " ".join(arg(ctx) for arg in args))
 
         def emit(ctx, debug_lines):
-            if debug_lines is not None:
-                debug_lines.append(line(ctx))
+            # Bound the buffer during iteration, before the final join and truncation.
+            if debug_lines is not None and ctx.debug_length <= DEBUG_TEXT_LIMIT:
+                text = line(ctx)[:DEBUG_TEXT_LIMIT + 1 - ctx.debug_length]
+                ctx.debug_length += len(text) + int(bool(debug_lines))
+                debug_lines.append(text)
 
         return emit
 
     def assignment(self, name, value):
         expression = self.expression(value)
+        if self.is_frame(value):
+            self.frames.add(name)
+        else:
+            self.frames.discard(name)
         self.names.add(name)
         if self.is_frame_group(value):
             self.frame_groups.add(name)
@@ -934,12 +1063,15 @@ class Interpreter:
         outer = self.in_branch
         self.in_branch = True
         names, groups = self.names.copy(), self.frame_groups.copy()
+        frames = self.frames.copy()
         when_true = self.compile_block(node.body, debug)
         true_names, true_groups = self.names, self.frame_groups
+        true_frames, self.frames = self.frames, frames
         self.names, self.frame_groups = names, groups
         when_false = self.compile_block(node.orelse, debug)
         self.names.update(true_names)
         self.frame_groups.update(true_groups)
+        self.frames.update(true_frames)
         self.in_branch = outer
 
         def choose(ctx, debug_lines):
@@ -947,6 +1079,49 @@ class Interpreter:
             selected.execute(ctx, debug_lines)
 
         return choose
+
+    def group_loop(self, node, debug):
+        match node:
+            case ast.For(target=ast.Tuple(elts=[key, ast.Name(id=result)]), orelse=[],
+                         iter=ast.Call(func=ast.Attribute(value=source, attr="items"), args=[], keywords=[])):
+                receiver = self.expression(source)
+            case _:
+                raise self.error(node, "Use for key, value in groups.items() on a grouped result.")
+
+        unpack = isinstance(key, ast.Tuple)
+        targets = key.elts if unpack else [key]
+        if not targets or any(not isinstance(target, ast.Name) for target in targets):
+            raise self.error(node, "Use a name or a tuple of names for the group key.")
+        labels = [target.id for target in targets]
+        names = [*labels, result]
+        if any(name in RESERVED or name.startswith("_") for name in names):
+            raise self.error(node, "Use ordinary variable names for the group labels and value.")
+
+        # An empty result skips the body, so check its columns only when accessed.
+        outer = self.in_branch
+        self.in_branch = True
+        self.names.update(names)
+        self.frame_groups.difference_update(names)
+        self.frames.difference_update(names)
+        body = self.compile_block(node.body, debug)
+        self.in_branch = outer
+
+        def iterate(ctx, debug_lines):
+            groups = receiver(ctx)
+            if not grouped_kind(groups):
+                raise self.error(node, ".items() needs a grouped result, such as df.groupby('State').size().")
+            for key_value, value in groups.items():
+                ctx.check_budget()
+                if unpack:
+                    if not isinstance(key_value, tuple) or len(key_value) != len(labels):
+                        raise self.error(node, "Use one variable per grouping column or a single key variable.")
+                    ctx.names.update(zip(labels, key_value, strict=True))
+                else:
+                    ctx.names[key.id] = key_value
+                ctx.names[result] = value
+                body.execute(ctx, debug_lines)
+
+        return iterate
 
     def compile_block(self, statements, debug):
         steps = []
@@ -960,10 +1135,13 @@ class Interpreter:
                     steps.append(self.assignment(name, value))
                 case ast.If():
                     steps.append(self.conditional_step(statement, debug))
+                case ast.For():
+                    steps.append(self.group_loop(statement, debug))
                 case ast.Pass():
                     continue
                 case _:
-                    raise self.error(statement, "Use simple variable assignments or if/elif/else blocks.")
+                    raise self.error(statement, "Use simple variable assignments, if/elif/else blocks "
+                                                "or for loops over groups.items().")
         return Preparation(tuple(steps), self.has_prints)
 
     def compile_preparation(self, preparation, *, debug=False):

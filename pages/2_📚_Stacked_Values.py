@@ -10,6 +10,8 @@ from framework.data import (ELAPSED_COLUMN, inspect_report_time_origin, numeric_
                             report_time_views, rounded_milliseconds)
 from framework.stacked_preset_editor import render_presets, trim_exclusions
 from framework.stacked_presets import VIEW_MODES
+from framework.stacked_filters import (GRID_RETURN, checklist_component, choices,
+                                       checklist_columns, matching_rows)
 
 from utils import REPORT_TIME_COLUMN, inject_css, require_data, sidebar_filters, render_csv_metadata
 from st_aggrid import GridOptionsBuilder, DataReturnMode, JsCode
@@ -59,6 +61,7 @@ def init_state() -> None:
         "selected_source_row": None,
         "aggrid_mount_id": 0,
         "pending_restore_scroll": False,
+        "column_filters": {},
         "stacked_exclusion_cols": [],
         "stacked_exclusion_cols_widget": [],
     }
@@ -123,7 +126,27 @@ def commit_column_order(order) -> None:
     st.set_widget_value("selected_columns_widget", order)
 
 
+def clear_filters():
+    st.session_state["column_filters"] = {}
+    st.session_state.pop("choice_request", None)
+    mark_grid_for_remount_and_restore()
+
+
 def on_grid_update(response) -> None:
+    request = response.get("checklist")
+    if request and request.get("column") in st.session_state["selected_columns_ordered"]:
+        if "rule" in request:
+            name = request["column"]
+            filters = st.session_state["column_filters"]
+            if request["rule"] is None:
+                filters.pop(name, None)
+            else:
+                filters[name] = request["rule"]
+            st.session_state.pop("choice_request", None)
+            mark_grid_for_remount_and_restore()
+        else:
+            st.session_state["choice_request"] = request
+        return
     event = response.get("event_data") or {}
     if event.get("streamlitRerunEventTriggerName") != "columnMoved" or not event.get("finished"):
         return
@@ -160,7 +183,9 @@ def build_view_cached(
     compare_cols: tuple[str, ...],
     seconds: pd.Series,
     origin: float,
-) -> tuple[pd.DataFrame, np.ndarray | None]:
+    filters: dict,
+    request: dict | None,
+) -> tuple[pd.DataFrame, np.ndarray | None, str | None]:
     # The shared preparation supplies valid timestamps in stable chronological order.
     df = df.loc[seconds.index, list(selected_columns)]
     anchor_col = selected_columns[0]
@@ -192,6 +217,13 @@ def build_view_cached(
     else:
         raise ValueError(f"Unsupported view mode: {view_mode}")
 
+    # Match only established events, keeping their trigger bits and full-precision clocks.
+    reply = choices(out, filters, request) if request else None
+    keep = matching_rows(out, filters)
+    if keep is not None:
+        out = out.loc[keep]
+        if change_bits is not None:
+            change_bits = change_bits[keep.to_numpy(dtype=bool)]
     displayed_times = seconds.loc[out.index]
     # Compute differences before rounding, including across omitted source rows.
     elapsed_ms = rounded_milliseconds(displayed_times, origin)
@@ -201,7 +233,7 @@ def build_view_cached(
     # A single text dtype keeps the dash and millisecond values Arrow-compatible.
     out.insert(1, DELTA_COLUMN, delta_ms.astype("Int64").astype("string").fillna("-"))
     out.insert(0, "_source_row", out.index.astype(str))
-    return out.reset_index(drop=True), change_bits
+    return out.reset_index(drop=True), change_bits, reply
 
 
 @st.cache_data(show_spinner=False)
@@ -281,6 +313,9 @@ def configure_grid(
     view_df: pd.DataFrame,
     restore_scroll_js: JsCode | None,
     highlight_columns: tuple[str, ...],
+    checklists: list[str],
+    filters: dict,
+    reply: str | None,
 ) -> dict:
     gb = GridOptionsBuilder.from_dataframe(view_df)
 
@@ -289,20 +324,29 @@ def configure_grid(
         maxWidth=140,
         resizable=True,
         sortable=False,
-        filterable=False,
+        filter=False,
         editable=False,
         lockPinned=True,
     )
 
     gb.configure_column("_source_row", hide=True, lockVisible=True, suppressMovable=True)
     gb.configure_column(
-        ELAPSED_COLUMN, width=155, minWidth=130, maxWidth=190, pinned="left", suppressMovable=True,
+        ELAPSED_COLUMN, width=155, minWidth=130, maxWidth=190, pinned="left", suppressMovable=True, filter=False,
         valueFormatter=JsCode("function(params) { const value = Number(params.value); return value === 0 ? '0' : value.toFixed(3); }"),
     )
     # The timing columns both stay pinned as the user scrolls through signals.
-    gb.configure_column(DELTA_COLUMN, width=105, minWidth=95, maxWidth=130, pinned="left", suppressMovable=True)
+    gb.configure_column(DELTA_COLUMN, width=105, minWidth=95, maxWidth=130, pinned="left",
+                        suppressMovable=True, filter=False)
     for col in view_df.columns[3:]:
-        gb.configure_column(col, width=85, minWidth=60, maxWidth=120)
+        # Fractional signals only need the threshold editor, never a distinct-value scan.
+        rule = filters.get(col, {})
+        gb.configure_column(
+            col, width=110, minWidth=86, filter="stackedChecklist", suppressHeaderMenuButton=True,
+            filterParams=dict(stackedFloat=pd.api.types.is_float_dtype(view_df[col].dtype),
+                              stackedList=col in checklists,
+                              stackedComparison=rule if "operator" in rule else None),
+            headerClass="stacked-filtered" if col in filters else None,
+        )
     for index, col in enumerate(highlight_columns):
         offset = (index // 8) * 2
         bit = 1 << (index % 8)
@@ -328,6 +372,10 @@ def configure_grid(
         "getRowId": JsCode("function(params) { return params.data._source_row; }"),
     }
 
+    # Apply the mask on the server before paging. AG Grid only presents the filter controls.
+    grid_options["components"] = {"stackedChecklist": checklist_component()}
+    if reply:
+        grid_options["context"] = {"stackedChoices": reply}
     if restore_scroll_js is not None:
         grid_options["onFirstDataRendered"] = restore_scroll_js
 
@@ -355,6 +403,8 @@ def filtered_times():
 
 
 def apply_preset_view(view) -> None:
+    st.session_state["column_filters"] = {}
+    st.session_state.pop("choice_request", None)
     columns = list(view.columns)
     st.session_state["selected_columns_ordered"] = columns
     st.set_widget_value("selected_columns_widget", columns)
@@ -421,6 +471,10 @@ def render_stacked_table() -> None:
             help="Excluded columns do not participate in change detection for 'Stacked by All'. At least one selected column must still participate.",
         )
 
+    checklists = checklist_columns(st.session_state.get("dataset"), df_full, selected_columns)
+    filters = {name: rule for name, rule in st.session_state["column_filters"].items()
+               if name in selected_columns}
+    st.session_state["column_filters"] = filters
     if not selected_columns:
         st.info("No column selected. Table is intentionally empty.")
         return
@@ -455,19 +509,22 @@ def render_stacked_table() -> None:
     )
 
     compare_cols = tuple(col for col in selected_columns if col not in exclusion_cols) or (anchor_col,)
-    view_df, change_bits = build_view_cached(
+    request = st.session_state.pop("choice_request", None)
+    view_df, change_bits, reply = build_view_cached(
         df=df_filtered,
         selected_columns=tuple(selected_columns),
         view_mode=view_mode,
         compare_cols=compare_cols if view_mode == "Stacked by All" else (),
         seconds=ordered_seconds,
         origin=get_time_origin(),
+        filters=filters,
+        request=request if request and request["column"] in checklists else None,
     )
 
     if (
         st.session_state["selected_source_row"] is not None
         and "_source_row" in view_df.columns
-        and st.session_state["selected_source_row"] not in set(view_df["_source_row"])
+        and not view_df["_source_row"].eq(st.session_state["selected_source_row"]).any()
     ):
         st.session_state["selected_source_row"] = None
         st.session_state["pending_restore_scroll"] = False
@@ -483,6 +540,11 @@ def render_stacked_table() -> None:
         caption_parts.append("Highlighted cells triggered the row")
 
     st.caption(" | ".join(caption_parts))
+    if filters:
+        st.button("Clear all filters", on_click=clear_filters,
+                  help="Active column filters · " + ", ".join(filters))
+        if view_df.empty:
+            st.info("No rows match the column filters. Adjust a header filter or clear all filters.")
 
     restore_scroll_js = None
     if st.session_state["pending_restore_scroll"]:
@@ -492,6 +554,9 @@ def render_stacked_table() -> None:
 
     grid_options = configure_grid(
         view_df=view_df,
+        checklists=checklists,
+        filters=filters,
+        reply=reply,
         restore_scroll_js=restore_scroll_js,
         highlight_columns=compare_cols if change_bits is not None else (),
     )
@@ -518,8 +583,9 @@ def render_stacked_table() -> None:
         selected_source_row=st.session_state.get("selected_source_row"),
         preferred_page=st.session_state.pop("preferred_grid_page", None),
         gridOptions=grid_options,
-        data_return_mode=DataReturnMode.FILTERED_AND_SORTED,
-        update_on=["selectionChanged", "columnMoved"],
+        data_return_mode=DataReturnMode.CUSTOM,
+        custom_jscode_for_grid_return=GRID_RETURN,
+        update_on=["selectionChanged", "columnMoved", "filterModified"],
         should_grid_return=JsCode("""
             function({streamlitRerunEventTriggerName, eventData}) {
                 return streamlitRerunEventTriggerName !== "columnMoved" ||
@@ -531,9 +597,11 @@ def render_stacked_table() -> None:
         columns_state=[{"colId": name} for name in view_df.columns] if pending_order is not None else None,
         fit_columns_on_grid_load=False,
         allow_unsafe_jscode=True,
-        custom_css={".ag-cell.stacked-change": {
+        custom_css={".ag-header-cell.stacked-filtered": {
+            "background-color": "#dbeafe", "color": "#153e80",
+        }, ".ag-cell.stacked-change": {
             "background-color": "#fef3c7", "color": "#613b09", "font-weight": "700",
-        }} if change_bits is not None else None,
+        }},
         theme="streamlit",
         height=450,
         key=event_grid_key(),
@@ -591,7 +659,7 @@ def render_stacked_table() -> None:
             )
 
     st.markdown("---")
-    st.caption(f"Showing {len(visible_df):,} of {len(df_full):,} records")
+    st.caption(f"Showing {len(visible_df):,} of {len(view_df):,} matching rows")
 
 
 report = current_html_export()

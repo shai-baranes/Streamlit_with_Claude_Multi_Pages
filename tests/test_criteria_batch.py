@@ -51,7 +51,22 @@ def test_bulk_matches_full_source_with_projected_rows_and_hidden_columns(server,
         "preparation": 'times = df_full[df_full["Power_1"] == "ON"]["Seconds elapsed"].tolist()',
         "expression": "times[0] == 1.2", "failure_message": "Unexpected first time",
     })
-    server.save("Saved & active", [lookup])
+    grouped = Criterion("Power state counts", "custom", {
+        "preparation": ('counts = df.groupby(["Power_1", "Power_2"]).size()\n'
+                        'first = counts.loc[("ON", "OFF")]\n'
+                        'total = 0\n'
+                        'for (power_1, power_2), count in counts.items():\n'
+                        '    total = total + count'),
+        "expression": 'counts.get(("ON", "OFF"), 0) == first and first > 0 and total == counts.sum()',
+        "failure_message": "Unexpected power states",
+    })
+    filtered = Criterion("All four signals", "custom", {
+        "preparation": ('matches = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON") & '
+                        '(df["Power_3"] == "ON") & (df["Power_4"] == "ON")]'),
+        "expression": 'not matches.empty and len(matches) == 1320 and matches["Seconds elapsed"].iloc[0] == 1.8',
+        "failure_message": "Unexpected matching signals",
+    })
+    server.save("Saved & active", [lookup, grouped, filtered])
     job = batch_html.start_export(path, active, export_parent=tmp_path)
     report, log = finished(job)
     assert report.count("<!doctype html>") == report.count("</html>") == 1
@@ -65,6 +80,8 @@ def test_bulk_matches_full_source_with_projected_rows_and_hidden_columns(server,
     assert "Disabled <test>: Could not run" in log and "Enable at least one criterion" in report
     assert "Saved & active: Pass" in log and "Entire original CSV" in log
     assert "First ON time" in report and "df_full" in report
+    assert "All four signals" in report and "matches" in report
+    assert "Power state counts" in report and "counts.get" in report
 
 
 def test_auto_override_then_manual_default_on_same_csv(tmp_path, monkeypatch, server):

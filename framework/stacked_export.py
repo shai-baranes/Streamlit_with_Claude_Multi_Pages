@@ -8,6 +8,7 @@ import pandas as pd
 
 from framework.config import MAX_INTERACTIVE_EXPORT_MB, MAX_PREVIEW
 from framework.export_payload import InteractiveExportTooLarge, PayloadWriter, json_cell
+from framework.stacked_filters import checklist_columns
 from framework.stacked_presets import MAX_NAME_LENGTH, VIEW_MODES, PresetError, PresetStore
 
 
@@ -18,6 +19,12 @@ def payload(frame, state, presets, limit, time_column, seconds, origin):
                     presets=[asdict(p) for p in presets], pageSize=MAX_PREVIEW, svgLimitBytes=limit,
                     timeColumn=time_column, origin=None if pd.isna(origin) else origin,
                     viewModes=VIEW_MODES, presetNameLimit=MAX_NAME_LENGTH)
+    # Include eligibility for hidden fields that readers can add offline.
+    dataset = state.get("dataset")
+    projection = getattr(dataset, "frame", frame)
+    settings["checklists"] = checklist_columns(dataset, projection, frame.columns)
+    settings["floats"] = [name for name in frame if pd.api.types.is_float_dtype(projection[name])]
+    settings["filters"] = list(state.get("column_filters", {}).items())
     writer = PayloadWriter(limit)
     writer.write(json.dumps(settings)[:-1])
     writer.write(',"rows":')
@@ -46,7 +53,8 @@ def export_stacked_table(report, frame, state, time_column, seconds, origin):
             report.blocks[:] = [block for block in report.blocks if not block.startswith('<p class="setting">')]
         report.component("renderStacked", build, html=html,
                          css=asset.with_suffix(".css").read_text(encoding="utf8"),
-                         js=asset.with_suffix(".js").read_text(encoding="utf8"))
+                         js=(asset.with_name("stacked_filters.js").read_text(encoding="utf8")
+                             + asset.with_suffix(".js").read_text(encoding="utf8")))
     except InteractiveExportTooLarge:
         report.error = ("Interactive HTML exceeds the configured size limit. "
                         "Narrow the filters or load fewer columns and export again.")

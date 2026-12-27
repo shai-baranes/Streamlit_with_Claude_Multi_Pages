@@ -474,6 +474,53 @@ the selected time range and columns omitted from the dashboard. A supplied
 `% Time`, the evaluator can derive `Seconds elapsed` from the earliest valid
 timestamp in the whole file, rounded to milliseconds.
 
+Save matching rows in a temporary DataFrame to reuse them in the same
+criterion. Parenthesize each comparison. Combine them with `&` for AND and
+`|` for OR. This check requires all four signals to be ON together within
+the first two seconds.
+
+```python
+# Preparation code
+temp_df = df[
+    (df["Power_1"] == "ON") &
+    (df["Power_2"] == "ON") &
+    (df["Power_3"] == "ON") &
+    (df["Power_4"] == "ON")
+]
+times = temp_df["Seconds elapsed"]
+
+# Boolean expression
+not temp_df.empty and times.iloc[0] <= 2
+```
+
+**Run preparation** shows the total row count and the first 20 matches in CSV
+order, subject to the 4,000-character debug limit. Use `print(temp_df)` to
+preview just the matches. The preview includes columns referenced in preparation.
+Calculations use every matching row. You can select another column, filter again,
+use `.loc[mask, "Column"]` or group the rows with `.groupby()`. Masks align by
+original row label. Missing Boolean values skip rows. Use `not temp_df.empty`
+to check for a match before reading the first row.
+
+Use `temp_df.empty` to pass when no rows match. In the sample CSV,
+`Power_1` is never OFF while `Power_2` is ON, so this check passes.
+
+```python
+# Preparation code
+temp_df = df[(df["Power_1"] == "OFF") & (df["Power_2"] == "ON")]
+
+# Boolean expression
+temp_df.empty
+```
+
+To require at least one ON signal in each pair, combine OR and AND.
+
+```python
+temp_df = df[
+    ((df["Power_1"] == "ON") | (df["Power_2"] == "ON")) &
+    ((df["Power_3"] == "ON") | (df["Power_4"] == "ON"))
+]
+```
+
 To check that the first recorded ON reading occurs within two seconds,
 put this assignment in **Preparation code** and click **Run preparation**.
 
@@ -498,8 +545,8 @@ and slices. Combine boolean Series with `&`, `|` and `~`. Use `and`, `or` and
 `not` for scalar conditions. Use `.all()` or `.any()` to reduce a Series to a
 single boolean. Test for an empty series explicitly if it should fail. Text
 searches use literal strings. The interpreter accepts the documented Python
-subset and rejects imports, loops, user-defined functions and file or network
-operations.
+subset. Loops iterate over grouped results with `.items()`. The interpreter
+rejects imports, user-defined functions and file or network operations.
 
 Use `states = df["Power_1"].unique()` in preparation code to get the distinct
 readings in first-seen order. An expression such as
@@ -541,6 +588,55 @@ Select a column for `.count()`, `.sum()`, `.mean()`, `.median()`, `.min()`,
 `.max()`, `.std()`, `.nunique()`, `.all()`, `.any()`, and `.agg(set)`.
 Filter a grouped result with a boolean mask and use `.index` to get its keys.
 For example, `maximums[maximums > 80]` keeps only the groups above 80.
+
+Use `.loc` or `.get()` on any grouped calculation in **Preparation code** or
+the **Boolean expression**. This example counts rows where the first power
+signal is ON and the second is OFF.
+
+```python
+# Preparation code
+groups = df.groupby(["Power_1", "Power_2"]).size()
+val = groups.get(('ON', 'OFF'), 0)
+
+# Boolean expression
+val > 0
+```
+
+Use `val = groups.loc[('ON', 'OFF')]` when a missing pair should report
+**Cannot evaluate**. With `.get()`, a missing group returns the supplied
+default or `None` if omitted. A present group returns its calculated value,
+including a missing reading.
+
+A partial key selects the first grouping columns in order. For example,
+`groups.loc['ON']` returns counts indexed by `Power_2`, even for a single
+match. Use `groups.loc['ON'].sum() > 0` to check the total. For this
+two-column grouping, the empty tuple `()` selects all groups. An extra
+key value makes `.loc` report **Cannot evaluate** and `.get()` return its
+default, so `groups.get(('ON', 'OFF', 'ON'), 0) == 0` passes.
+
+In **Preparation code**, use `.items()` to check each observed group. This
+criterion requires at least one pair and at least two rows for every observed
+pair. **Run preparation** shows the two power states and the count for each pair.
+
+```python
+# Preparation code
+groups = df.groupby(["Power_1", "Power_2"]).size()
+rare_pairs = 0
+for (power_1, power_2), count in groups.items():
+    print(power_1, power_2, count)
+    if count < 2:
+        rare_pairs = rare_pairs + 1
+
+# Boolean expression
+len(groups) > 0 and rare_pairs == 0
+```
+
+For one grouping column use `for state, count in groups.items():`. For several
+columns, unpack the labels in grouping order or keep the entire key in one
+variable with `for key, count in groups.items():`. Each value comes from the
+chosen calculation, such as a maximum or a set. Initialize totals before the
+loop so an empty result leaves them at their initial values. The check runs
+under the same time and memory limits as other preparation code.
 
 Use `{"OFF", "ON"}`, `set(["OFF", "ON"])` or `set(arr)` to construct sets,
 and `set()` for an empty one. Sets support membership, `len()`, equality,
@@ -629,7 +725,7 @@ stacked-values page. Choose a saved preset to apply its display columns,
 column order, exclusion rule, and view mode. If the current view has unsaved
 changes, use **Discard and switch** to continue or **Cancel** to keep editing.
 Choose **Custom view** to keep the current settings and detach them from the
-saved preset. Applying a preset preserves the current filters. Older presets
+saved preset. Applying a saved preset clears the table’s column filters and preserves sidebar filters. Older presets
 keep the current view mode until they are updated.
 
 Set up the table and choose **Save as new preset** to name and share the
@@ -654,6 +750,27 @@ In **Stacked by All**, the live table and downloaded HTML highlight each
 included signal cell that triggered its row. The first chronological reading
 is the baseline. Highlights use the preceding filtered reading even when it
 appears on another page or was omitted from the event table.
+
+Open a float signal’s header menu and choose **Greater than (>)** or
+**Less than (<)**. Enter a threshold and choose **Apply**. Equal readings
+and blanks are omitted. Signals in the **Exclusion rule** still support
+filters because the table applies them after detecting changes.
+
+Text, Boolean, date, and integer signals have searchable checklists across all
+grid pages. Float signals also offer **Select values** when every loaded
+reading is a whole number or blank. The pinned timing columns have no menu.
+
+Use **Select all** to check or uncheck the entire list. Search narrows the
+choices and keeps prior checks. Choose **(Blank)** for missing values. Use
+**Apply** to keep any checked value in that column. Each filtered column must
+match. **Clear** removes one rule and **Clear all filters** removes every
+column rule. Removing a signal clears its filter.
+
+The table finds changes before applying column filters. For example, two
+transitions to ON separated by an OFF reading both appear when you select ON.
+The first matching event shows a dash in **Dt [ms]**. Later events measure the
+gap from the preceding match, even across grid pages. Cell highlights still
+identify the original changes. CSV and SVG downloads use the filtered grid page.
 
 The server stores names and column settings in
 `local_data/stacked_seconds_presets.sqlite3` under the app installation.
@@ -1411,7 +1528,12 @@ changes made offline, and uses the size limit set when the HTML was exported.
 The browser creates the image locally. If a previously saved report lacks
 this button, export a new HTML report from the dashboard.
 
-**Download updated HTML** saves the applied view and its preset library into
+Open a signal header filter in the downloaded HTML to edit the same comparisons and checklists
+offline. The report opens with the column filters applied at export. Readers can
+clear them to see the other rows in the report. Switching presets clears column
+filters. The preset library stores layout and stacking choices separately.
+
+**Download updated HTML** saves the applied view, column filters, and preset library into
 another editable file. Open that copy directly in a browser to keep working
 offline. Preset changes are saved with the report copy. The live dashboard has
 its own shared library.

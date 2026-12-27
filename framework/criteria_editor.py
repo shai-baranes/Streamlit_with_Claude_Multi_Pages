@@ -446,6 +446,35 @@ def edit_custom_parameters(st, fields, prefix, dataset):
             "Use `len(states)`, `states[0]`, or `'ON' in states` after assigning "
             "`states = df[\"Power_1\"].dropna().unique()`."
         )
+    with st.expander("Filtered DataFrames"):
+        st.caption("Check whether all four signals first appear ON together within two seconds. "
+                   "Use & for AND and | for OR. Put parentheses around each comparison.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[\n'
+            '    (df["Power_1"] == "ON") &\n'
+            '    (df["Power_2"] == "ON") &\n'
+            '    (df["Power_3"] == "ON") &\n'
+            '    (df["Power_4"] == "ON")\n'
+            ']\n'
+            'times = temp_df["Seconds elapsed"]\n'
+            '\n'
+            '# Boolean expression\n'
+            'not temp_df.empty and times.iloc[0] <= 2',
+            language="python",
+        )
+        st.caption("Run preparation shows the total count and up to 20 matches. "
+                   "You can filter temp_df again or group its rows.")
+        st.markdown("**Check that a power combination never occurs**")
+        st.caption("In the sample CSV, Power_1 is never OFF while Power_2 is ON. "
+                   "The filter returns zero rows, so temp_df.empty is True.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[(df["Power_1"] == "OFF") & (df["Power_2"] == "ON")]\n\n'
+            '# Boolean expression\n'
+            'temp_df.empty',
+            language="python",
+        )
     with st.expander("Conditions and f-strings"):
         st.markdown("**Preparation code**")
         st.code(
@@ -471,6 +500,44 @@ def edit_custom_parameters(st, fields, prefix, dataset):
         st.caption("In print(), f-strings can show calculations and format numbers with 0 to 15 digits "
                    "of precision, for example `print(f\"Maximum gap: {max_gap:.3f} ms\")`.")
     with st.expander("GroupBy examples"):
+        st.markdown("**Check each observed power pair**")
+        st.code(
+            '# Preparation code\n'
+            'groups = df.groupby(["Power_1", "Power_2"]).size()\n'
+            'rare_pairs = 0\n'
+            'for (power_1, power_2), count in groups.items():\n'
+            '    print(power_1, power_2, count)\n'
+            '    if count < 2:\n'
+            '        rare_pairs = rare_pairs + 1\n\n'
+            '# Boolean expression\n'
+            'len(groups) > 0 and rare_pairs == 0',
+            language="python",
+        )
+        st.caption("Each observed pair must occur at least twice. Run preparation to see the counts. "
+                   "For one grouping column, use for state, count in groups.items().")
+        st.markdown("**Require a specific pair**")
+        st.code(
+            '# Preparation code\n'
+            'groups = df.groupby(["Power_1", "Power_2"]).size()\n'
+            'val = groups.loc[("ON", "OFF")]\n\n'
+            '# Boolean expression\n'
+            'val > 0',
+            language="python",
+        )
+        st.caption("A missing pair gives Cannot evaluate.")
+        st.markdown("**Count a missing pair as zero**")
+        st.code(
+            '# Preparation code\n'
+            'groups = df.groupby(["Power_1", "Power_2"]).size()\n'
+            'val = groups.get(("ON", "OFF"), 0)\n\n'
+            '# Boolean expression\n'
+            'val > 0',
+            language="python",
+        )
+        st.markdown(
+            "A partial key like `groups.loc['ON']` returns a Series. "
+            "Use `groups.loc['ON'].sum() > 0` to test the total across all Power_2 states."
+        )
         st.code(
             '# Preparation code\n'
             'groups = df.groupby("channel")\n'
@@ -519,7 +586,8 @@ def edit_custom_parameters(st, fields, prefix, dataset):
                    "Sets support len(), membership, set arithmetic, and set comparisons.")
     preparation = st.text_area(fields["preparation"].label, key=prefix + "preparation",
                                height=210, max_chars=CODE_LIMIT,
-                               help="Use assignments and if/elif/else blocks. Inspect values with print(). "
+                               help="Use assignments, if/elif/else blocks and for loops over groups.items(). "
+                                    "Inspect values with print(). "
                                     "Print lines are removed when you add or apply the criterion.")
     show_preparation_preview(st, dataset, preparation)
     return {

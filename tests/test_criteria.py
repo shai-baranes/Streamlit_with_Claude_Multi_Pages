@@ -1381,6 +1381,117 @@ def custom_rule(expression, *, preparation="", message="Custom check failed.", n
     })
 
 
+def test_filtered_frames_use_full_csv_and_bound_preparation_preview():
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))
+    code = """matches = df_full[
+    (df["Power_1"] == "ON") & (df["Power_2"] == "ON") &
+    (df["Power_3"] == "ON") & (df["Power_4"] == "ON")
+]
+times = matches["Seconds elapsed"]"""
+    preview = criteria.run_preparation(active, code, chunk_rows=17)
+    assert preview.error is None
+    assert "matches = DataFrame · 1,320 rows" in preview.output
+    assert preview.output.count("ON | ON | ON | ON |") == 20
+    assert "1,300 more rows" in preview.output
+    assert "ON | ON | ON | ON | 1.8\n" in preview.output
+    assert "Revenue" not in preview.output
+    printed = criteria.run_preparation(active, code + "\nprint(matches)")
+    assert printed.output.startswith("DataFrame · 1,320 rows") and "times =" not in printed.output
+    rule = custom_rule('len(matches) == 1320 and times.iloc[0] == 1.8 and matches["Seconds elapsed"].max() > 12',
+                       preparation=code)
+    assert criteria.run_draft_criterion(active, rule)[0].status == PASS
+    assert verify(active, replace(STARTER, criteria=(rule,))).status == PASS
+
+
+def test_editor_filtered_frame_example_and_mixed_masks(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    path = ROOT / "synthetic_sales_data_real_header.csv"
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["dataset"] = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))
+    app.run()
+    widget(app, "button", "Add criterion").click().run()
+    widget(app, "selectbox", "Criterion template").select("custom").run()
+    panel = next(item for item in app.expander if item.label == "Filtered DataFrames")
+    code, assertion = panel.code[0].value.split("# Boolean expression\n")
+    mixed = """temp_df = df[
+    ((df["Power_1"] == "ON") | (df["Power_2"] == "ON")) &
+    ((df["Power_3"] == "ON") | (df["Power_4"] == "ON"))
+]
+times = temp_df["Seconds elapsed"]"""
+    for source, count in [(code, "1,320"), (code.replace("&", "|"), "1,380"), (mixed, "1,340")]:
+        widget(app, "text_area", "Preparation code").set_value(source).run()
+        widget(app, "button", "Run preparation").click().run()
+        assert any(f"{count} rows" in item.value for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value(assertion)
+    widget(app, "text_area", "Failure message").set_value("Unexpected time").run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+    code, assertion = panel.code[1].value.split("# Boolean expression\n")
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    widget(app, "button", "Run preparation").click().run()
+    assert any("DataFrame · 0 rows" in item.value for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value(assertion).run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+
+def test_frame_empty_in_preparation_and_assertion(tmp_path):
+    source = dataset(tmp_path, "% Time,Power_1,Power_2\n0,OFF,ON\n1,ON,ON\n")
+    code = """temp_df = df[(df["Power_1"] == "OFF") & (df["Power_2"] == "ON")]
+found = not temp_df.empty
+missing = temp_df[temp_df["Power_2"] == "OFF"].empty"""
+    rule = custom_rule("found and missing and not temp_df.empty", preparation=code)
+    unexpected = custom_rule("temp_df.empty", preparation=code, name="Unexpected combination")
+    original = custom_rule("not df.empty and not df_full.empty", name="Original rows")
+    report = verify(source, replace(STARTER, criteria=(rule, unexpected, original)))
+    assert [result.status for result in report.results] == [PASS, FAIL, PASS]
+
+
+def test_filtered_frame_skips_blanks_and_checks_columns_on_taken_branch(tmp_path):
+    source = dataset(tmp_path, "% Time,State,Value\n0,,2\n1,ON,3\n2,OFF,8\n")
+    code = """if len(df) > 0:
+    df_full = df_full[df_full["State"].str.contains("ON")]
+else:
+    df_full = df[df["Absent"] == 0]
+alias = df_full
+print(alias)"""
+    rule = custom_rule('len(alias) == 1 and alias["Value"].iloc[0] == 3', preparation=code)
+    result, output = criteria.run_draft_criterion(source, rule)
+    assert result.status == PASS and "1 row" in output
+    invalid = criteria.run_preparation(source, 'rows = df[df["Value"]]')
+    assert "Preparation code, line 1" in invalid.error and "boolean" in invalid.error
+
+
+def test_filtered_frames_align_masks_and_reuse_groups(tmp_path):
+    source = dataset(tmp_path, "% Time,A,B,C\n0,x,0,4\n1,y,2,3\n2,x,1,9\n3,y,1,6\n4,z,0,4\n")
+    code = """keep = (df["A"] == "x") | (df["B"] > 0)
+rows = df[keep]
+subset = rows[(df["B"] == 1) & (rows["C"] > 4)]
+groups = subset.groupby("A")
+counts = groups.size()
+total = 0
+for key, count in counts.items():
+    total = total + count
+values = subset.loc[df["A"] == "y", "C"].tolist()"""
+    rule = custom_rule(
+        'len(rows) == 4 and len(subset) == total and total == 2 and values[0] == 6 '
+        'and counts.loc["x"] == 1 and counts.get("y", 0) == 1 and groups["C"].sum().sum() == 15 '
+        'and len(subset[subset["C"] == 9]) == 1 and subset["Seconds elapsed"].iloc[0] == 2',
+        preparation=code,
+    )
+    assert criteria.run_draft_criterion(source, rule)[0].status == PASS
+    invalid = criteria.run_preparation(source, code + '\nbad = df[subset["B"] == 1]')
+    assert "Preparation code, line 10" in invalid.error and "mask" in invalid.error
+    empty = 'rows = df[df["B"] > 9]'
+    preview = criteria.run_preparation(source, empty)
+    assert preview.error is None and "0 rows" in preview.output
+    first = custom_rule('rows["C"].iloc[0] == 0', preparation=empty)
+    result, _ = criteria.run_draft_criterion(source, first)
+    assert result.status == BLOCKED and "Boolean expression, line 1" in result.observed
+
+
 def test_custom_first_matching_elapsed_time_uses_full_sample():
     path = ROOT / "synthetic_sales_data_real_header.csv"
     active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))
@@ -1583,6 +1694,148 @@ def test_custom_groupby_statistics_and_group_keys(tmp_path):
     result, = verify(active, replace(STARTER, criteria=(multiple,))).results
     assert result.status == FAIL
     assert "('C', 'run') = 2" in result.observed and "(<missing>, 'run') = 1" in result.observed
+
+
+def test_custom_group_lookups_in_preparation_and_boolean_expression(tmp_path):
+    source = dataset(
+        tmp_path,
+        "% Time,Power_1,Power_2,Reading,State\n0,ON,OFF,7,A\n1,ON,OFF,9,B\n2,ON,ON,5,A\n3,OFF,ON,6,A\n",
+        ["% Time"],
+    )
+    preparation = (
+        'pairs = df.groupby(["Power_1", "Power_2"], sort=False)\n'
+        'groups = pairs.size()\n'
+        'val = groups.loc[("ON", "OFF")]\n'
+        'missing = groups.get(("OFF", "OFF"), 0)\n'
+        'states = pairs["State"].agg(set)'
+    )
+    preview = criteria.run_preparation(source, preparation + '\nprint(val, missing, groups.loc["ON"].sum())',
+                                       chunk_rows=2)
+    assert preview.error is None and preview.output == "2 0 3"
+    criterion = custom_rule(
+        'val == groups.get(("ON", "OFF"), 0) == 2 and missing == 0 '
+        'and groups.loc["ON"].loc["OFF"] == 2 and groups.get("OFF", 0).sum() == 1 '
+        'and groups.get("unknown", -1) == -1 and groups.get("unknown") == None '
+        'and pairs["Reading"].max().loc[("ON", "OFF")] == 9 '
+        'and pairs["Reading"].all().get(("ON", "ON"), False) '
+        'and states.loc[("ON", "OFF")] == {"A", "B"} '
+        'and (states.get("ON") == {"A", "B"}).any() '
+        'and df.groupby("Power_1").size().loc["ON"] == 3',
+        preparation=preparation,
+    )
+    result, _ = criteria.run_draft_criterion(source, criterion)
+    assert result.status == PASS, result.observed
+    assert verify(source, replace(STARTER, criteria=(criterion,)), chunk_rows=2).status == PASS
+
+
+@pytest.mark.parametrize("expression", [
+    'groups.loc[()].sum() == 3 and groups.get((), 0).sum() == 3',
+    'groups.get(("ON", "OFF", "ON"), 0) == 0',
+    'groups.loc[("ON",)].sum() == 2 and len(groups.get("OFF", 0)) == 1',
+])
+def test_custom_group_key_lengths_follow_pandas(tmp_path, expression):
+    source = dataset(tmp_path, "% Time,A,B\n0,ON,OFF\n1,ON,ON\n2,OFF,ON\n")
+    rule = custom_rule(expression, preparation='groups = df.groupby(["A", "B"]).size()')
+    result, _ = criteria.run_draft_criterion(source, rule)
+    assert result.status == PASS, result.observed
+
+
+@pytest.mark.parametrize("lookup, error", [
+    ('groups.loc[("OFF", "OFF")]', "OFF"),
+    ('groups.loc["unknown"]', "unknown"),
+    ('groups.loc[("ON", "OFF", "ON")]', "indexers"),
+    ('df["A"].get("ON", 0)', "grouped result"),
+    ('df["A"].loc[0]', "grouped result"),
+    ('groups.get(df["A"], 0)', "group label"),
+])
+def test_custom_group_lookup_errors_are_located(tmp_path, lookup, error):
+    source = dataset(tmp_path, "% Time,A,B\n0,ON,OFF\n1,ON,ON\n")
+    preparation = 'groups = df.groupby(["A", "B"]).size()'
+    preview = criteria.run_preparation(source, preparation + "\nvalue = " + lookup)
+    assert "Preparation code, line 2" in preview.error and error in preview.error
+    rule = custom_rule(f"{lookup} == 0", preparation=preparation)
+    result, = verify(source, replace(STARTER, criteria=(rule,))).results
+    assert result.status == BLOCKED and "Boolean expression, line 1" in result.observed
+    assert error in result.observed
+
+
+def test_group_items_unpacks_power_pairs_in_preview_draft_and_verification(tmp_path):
+    source = dataset(tmp_path, "% Time,Power_1,Power_2\n0,ON,OFF\n1,OFF,ON\n2,ON,OFF\n", ["% Time"])
+    code = """groups = df.groupby(["Power_1", "Power_2"], sort=False).size()
+rare_pairs = 0
+for (power_1, power_2), count in groups.items():
+    print(power_1, power_2, count)
+    if count < 2:
+        rare_pairs = rare_pairs + 1
+        first = power_1
+        second = power_2"""
+    preview = criteria.run_preparation(source, code, chunk_rows=1)
+    assert preview.error is None and preview.output == "ON OFF 2\nOFF ON 1"
+    rule = custom_rule("len(groups) > 0 and rare_pairs == 0", preparation=code,
+                       message="{rare_pairs} rare pairs including {first}/{second}")
+    result, output = criteria.run_draft_criterion(source, rule)
+    assert result.status == FAIL and result.observed == "1 rare pairs including OFF/ON"
+    assert output == preview.output
+    saved = custom_rule(rule.options["expression"], preparation=strip_debug_prints(code),
+                        message=rule.options["failure_message"])
+    assert verify(source, replace(STARTER, criteria=(saved,)), chunk_rows=1).results == (result,)
+
+
+def test_group_items_supports_scalar_keys_whole_keys_and_grouped_sets(tmp_path):
+    source = dataset(tmp_path, "% Time,A,B,State\n0,X,Y,ON\n1,X,Y,OFF\n2,X,Z,ON\n")
+    code = """pairs = df.groupby(["A", "B"])
+counts = pairs.size()
+states = pairs["State"].agg(set)
+total = 0
+for (a, b), count in counts.items():
+    if count == counts.loc[(a, b)] and count == counts.get((a, b), 0):
+        total = total + count
+for key, found in states.items():
+    if "OFF" in found:
+        off_count = counts.loc[key]
+for state, count in counts.loc["X"].items():
+    print(state, count)
+for name, peak in df.groupby("B")["% Time"].max().items():
+    print(name, peak)"""
+    preview = criteria.run_preparation(source, code)
+    assert preview.error is None and preview.output.splitlines()[:2] == ["Y 2", "Z 1"]
+    rule = custom_rule("total == 3 and off_count == 2 and name == 'Z' and peak == 2", preparation=code)
+    result, _ = criteria.run_draft_criterion(source, rule)
+    assert result.status == PASS, result.observed
+
+
+def test_group_items_empty_input_and_debug_limit(tmp_path):
+    source = dataset(tmp_path, "Seconds,State\n" + "".join(f"{i},s{i}\n" for i in range(100)), ["State"])
+    code = """groups = df.groupby("State").size()
+total = 0
+for state, count in groups.items():
+    print(state, "1234567890123456789012345678901234567890")
+    total = total + count"""
+    result, output = criteria.run_draft_criterion(source, custom_rule("total == 100", preparation=code))
+    assert result.status == PASS and output.endswith("(debug output truncated)")
+    empty = code.replace('groups.items()', 'groups[groups > 1].items()')
+    result, output = criteria.run_draft_criterion(source, custom_rule("total == 0", preparation=empty))
+    assert result.status == PASS and output == ""
+    preview = criteria.run_preparation(source, empty + "\nafter = count")
+    assert "not assigned" in preview.error
+    only_print = 'for state, count in df.groupby("State").size().items():\n    print(state)'
+    assert strip_debug_prints(only_print) == only_print.replace("print(state)", "pass")
+
+
+@pytest.mark.parametrize("code, error", [
+    ('for key, value in df["State"].items(): pass', "grouped result"),
+    ('for (a, b), count in df.groupby("State").size().items(): pass', "grouping column"),
+    ('for key, value in groups.items(1): pass', "groups.items()"),
+    ('for df, count in groups.items(): pass', "variable names"),
+    ('for key, count in groups.items():\n    import os', "line 3"),
+    ('for key, count in groups.items():\n    bad = count / 0', "line 3"),
+    ('for key, count in groups.items():\n    df["State"] = key', "line 3"),
+    ('for key in df["State"]: pass', "groups.items()"),
+])
+def test_group_items_rejects_invalid_loops_and_locates_errors(tmp_path, code, error):
+    source = dataset(tmp_path, "Seconds,State\n0,ON\n", ["State"])
+    preview = criteria.run_preparation(source, 'groups = df.groupby("State").size()\n' + code)
+    assert error in preview.error
 
 
 def test_custom_set_operators_and_methods(tmp_path):

@@ -168,3 +168,28 @@ body:has([data-renderer="renderStacked"]) > h1 {
   .stacked-scroll :is(th, td) {padding: .4rem .5rem}
   [data-renderer="renderStacked"] select[size] {min-height: 5.25rem; height: 5.25rem}
 }
+
+[data-renderer="renderStacked"] .stacked-filter-button {
+  border: 0;
+  padding: .15rem .3rem;
+  min-height: 1.6rem;
+  color: inherit;
+  background: transparent;
+}
+.stacked-filter-button::after {
+  content: "";
+  display: inline-block;
+  width: .85rem;
+  height: .85rem;
+  margin-left: .4rem;
+  background: #475569;
+  clip-path: polygon(0 10%, 100% 10%, 62% 55%, 62% 87%, 38% 100%, 38% 55%);
+}
+[data-renderer="renderStacked"] .stacked-filter-button[aria-pressed="true"] {
+  color: #153e80;
+  background: #dbeafe;
+}
+.stacked-filter-button[aria-pressed="true"]::after {background: #1d4ed8}
+.stacked-checklist {padding:0; border:1px solid #cbd5e1; border-radius:.6rem; color:#17243a; background:white}
+.stacked-checklist::backdrop {background:rgba(15,23,42,.18)}
+.stacked-checklist button:disabled {opacity:.5}

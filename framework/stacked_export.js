@@ -51,6 +51,71 @@ function renderStacked({parentElement: root, data}) {
   let source = data.source;
   let page = 0;
   let events = [];
+  let candidates = [];
+  let filters = new Map(data.filters);
+  const checklists = new Set(data.checklists);
+  const floats = new Set(data.floats);
+  const matches = new Map();
+
+  function keepRow(row, skip) {
+    for (const [index, rule] of matches) {
+      if (index === skip) continue;
+      const value = row[index];
+      if (rule.operator) {
+        if (value == null) return false;
+        const passes = rule.operator === "gt" ? value > rule.threshold : value < rule.threshold;
+        if (!passes) return false;
+      } else if (rule.values.has(value) === rule.all) return false;
+    }
+    return true;
+  }
+
+  function updateFilters() {
+    rebuildEvents();
+    renderTable();
+    status("Changes ready to download.");
+  }
+
+  function openChecklist(name, trigger) {
+    const dialog = node(ui, "dialog", null, "stacked-checklist");
+    dialog.setAttribute("aria-label", "Filter " + name);
+    const menu = new StackedChecklist();
+    const index = offsets.get(name);
+    let valuesInView;
+    dialog.onclose = () => {
+      menu.destroy();
+      dialog.remove();
+      if (trigger.isConnected) trigger.focus();
+    };
+    menu.create(name, request => {
+      if ("rule" in request) {
+        if (request.rule) filters.set(name, request.rule);
+        else filters.delete(name);
+        updateFilters();
+        return;
+      }
+      if (!valuesInView) {
+        valuesInView = new Set();
+        for (const event of candidates) {
+          if (keepRow(event.row, index)) valuesInView.add(event.row[index]);
+        }
+      }
+      const query = request.query.toLowerCase();
+      const values = [];
+      let skip = request.offset;
+      for (const value of valuesInView) {
+        if (!String(value ?? "(Blank)").toLowerCase().includes(query)) continue;
+        if (skip) { skip--; continue; }
+        values.push(value);
+        if (values.length > 100) break;
+      }
+      menu.show({id: request.id, values: values.slice(0, 100), more: values.length > 100,
+                 rule: filters.get(name)});
+    }, () => dialog.close(), floats.has(name), checklists.has(name), filters.get(name));
+    dialog.append(menu.panel);
+    dialog.showModal();
+    menu.open();
+  }
 
   function node(parent, tag, text, className) {
     const element = document.createElement(tag);
@@ -115,11 +180,27 @@ function renderStacked({parentElement: root, data}) {
   }
 
   function rebuildEvents() {
+    matches.clear();
+    for (const [name, rule] of filters) {
+      if (view.selected.includes(name)) {
+        matches.set(offsets.get(name), rule.operator ? rule : {all: rule.all, values: new Set(rule.values)});
+      } else {
+        filters.delete(name);
+      }
+    }
     const selected = view.selected.map(name => offsets.get(name));
     const compared = (view.mode === "Stacked by Left" ? view.selected.slice(0, 1)
       : view.selected.filter(name => !view.exclusions.includes(name))).map(name => offsets.get(name));
-    events = buildStackedEvents(ordered, selected, compared.length ? compared : selected.slice(0, 1),
+    candidates = buildStackedEvents(ordered, selected, compared.length ? compared : selected.slice(0, 1),
       view.mode, time, origin);
+    // Preserve the original predecessor for highlights and use the prior match for timing.
+    events = candidates;
+    if (matches.size) {
+      events = candidates.filter(event => keepRow(event.row));
+      events.forEach((event, i) => {
+        event.delta = i ? stackedRoundedMilliseconds(event.row[time], events[i - 1].row[time]) : "-";
+      });
+    }
     const index = events.findIndex(event => event.row[0] === source);
     if (index < 0) source = null;
     page = index < 0 ? 0 : Math.floor(index / pageSize);
@@ -129,8 +210,8 @@ function renderStacked({parentElement: root, data}) {
     downloadStatus.textContent = text;
   }
 
-  function commitView(config, active) {
-    const changed = !sameSettings(config, view);
+  function commitView(config, active, resetFilters = false) {
+    const changed = resetFilters || !sameSettings(config, view);
     const activeChanged = active !== view.active;
     view = {...config, active};
     if (changed) {
@@ -152,11 +233,13 @@ function renderStacked({parentElement: root, data}) {
     }
     lastPresetId = id;
     notice.textContent = describeOmissions(preset, config);
-    if (commitView(config, id)) status("Changes ready to download.");
+    const filtered = filters.size > 0;
+    filters.clear();
+    if (commitView(config, id, filtered)) status("Changes ready to download.");
   }
 
   function downloadCopy() {
-    const saved = {...data, ...view, source, presets};
+    const saved = {...data, ...view, source, presets, filters: [...filters]};
     const copy = document.documentElement.cloneNode(true);
     const savedRoot = copy.querySelector('[data-renderer="renderStacked"]');
     // Rebuild all interactive controls when the copy opens. Keep one payload and the original report details.
@@ -318,9 +401,8 @@ function renderStacked({parentElement: root, data}) {
         (focusNext ? next : previous).focus();
       }
     }
-    if (!events.length) {
-      node(tableArea, "p", "No events match this stacking mode.");
-      return;
+    if (filters.size) {
+      button(strip, "Clear all filters", () => {filters.clear(); updateFilters();});
     }
 
     const scroll = node(tableArea, "div", null, "stacked-scroll");
@@ -331,7 +413,16 @@ function renderStacked({parentElement: root, data}) {
     table.setAttribute("aria-label", "Stacked event table");
     const head = node(node(table, "thead"), "tr");
     [...timingHeaders, ...view.selected].forEach(name => {
-      node(head, "th", name).scope = "col";
+      const cell = node(head, "th");
+      cell.scope = "col";
+      if (view.selected.includes(name)) {
+        const trigger = button(cell, name, () => openChecklist(name, trigger), "stacked-filter-button");
+        trigger.setAttribute("aria-label", "Filter " + name);
+        trigger.setAttribute("aria-pressed", String(filters.has(name)));
+        trigger.setAttribute("aria-haspopup", "dialog");
+      } else {
+        cell.textContent = name;
+      }
     });
     const body = node(table, "tbody");
     const details = node(tableArea, "details", null, "stacked-source-details");
@@ -395,6 +486,11 @@ function renderStacked({parentElement: root, data}) {
           stackedSignalChanged(event.row, event.previous, col);
         node(tr, "td", event.row[col], changed ? "stacked-change" : undefined);
       });
+    }
+    if (!events.length) {
+      node(tableArea, "p", "No matching events. Adjust the filters or change the view.");
+      details.hidden = true;
+      return;
     }
     focusRow = selectedRow ?? body.firstElementChild;
     focusRow.tabIndex = 0;
