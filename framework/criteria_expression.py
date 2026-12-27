@@ -262,6 +262,9 @@ class FilteredFrame:
         lines = [f"DataFrame · {len(self):,} {unit}"]
         if len(self):
             sample = self.source.loc[self.index[:MESSAGE_VALUE_LIMIT]]
+            # Slicing alone references no CSV columns. Show the original data row positions.
+            if not len(sample.columns):
+                sample = pd.DataFrame({"CSV data row": sample.index + 1})
             lines.append(" | ".join(map(str, sample.columns)))
             for row in sample.itertuples(index=False, name=None):
                 lines.append(" | ".join(value_label(item, quote=False) for item in row))
@@ -271,6 +274,11 @@ class FilteredFrame:
 
 
 def filter_frame(frame, mask, check_budget):
+    source = frame.source if isinstance(frame, FilteredFrame) else frame
+    if isinstance(mask, slice):
+        if mask.step == 0:
+            raise ExpressionError("A slice step cannot be zero.")
+        return FilteredFrame(source, frame.index[mask])
     if not is_mask(mask):
         raise ExpressionError("Use a boolean Series to filter DataFrame rows.")
     # A mask from the original CSV can also select rows in a smaller result.
@@ -281,7 +289,6 @@ def filter_frame(frame, mask, check_budget):
             raise ExpressionError("The boolean mask must cover every row label in the DataFrame.")
         mask = mask.reindex(index)
     labels = index[mask.to_numpy(dtype=bool, na_value=False)]
-    source = frame.source if isinstance(frame, FilteredFrame) else frame
     return FilteredFrame(source, labels)
 
 
@@ -739,6 +746,8 @@ class Interpreter:
         match node:
             case ast.Name(id=name):
                 return self.is_source(node) or name in self.frames
+            case ast.Subscript(value=ast.Attribute(value=frame, attr="iloc"), slice=ast.Slice()):
+                return self.is_frame(frame)
             case ast.Subscript(value=target, slice=key):
                 return self.is_frame(target) and not isinstance(key, ast.Constant)
             case ast.IfExp(body=body, orelse=other):
@@ -836,23 +845,43 @@ class Interpreter:
             case ast.Set(elts=items):
                 values = [self.expression(item) for item in items]
                 return self.action(node, lambda ctx: make_set(tuple(value(ctx) for value in values), ctx.check_budget))
+            case ast.Subscript(value=ast.Subscript(value=ast.Attribute(value=frame, attr="iloc"),
+                                                   slice=position), slice=column) if (
+                    self.is_frame(frame) and not isinstance(position, ast.Slice)
+            ):
+                read = self.frame_reader(frame)
+                row = self.expression(position)
+                name = self.read_column(column)
+
+                def cell(ctx):
+                    # Resolve the original CSV label without constructing a mixed-type row.
+                    index = read(ctx).index
+                    offset = index_value(row(ctx))
+                    if not -len(index) <= offset < len(index):
+                        raise ExpressionError(f"Row position {offset} is out of range for {len(index):,} rows.")
+                    return ctx.frame.at[index[offset], name]
+
+                return self.column_action(node, (name,), cell)
             # Keep the direct single-column path for inline filters.
             case (ast.Subscript(value=ast.Attribute(value=frame, attr="loc"),
                                 slice=ast.Tuple(elts=[mask, column]))
                   | ast.Subscript(value=ast.Subscript(value=frame, slice=mask),
-                                  slice=ast.Constant(value=str()) as column)) if self.is_frame(frame):
+                                  slice=ast.Constant(value=str()) as column)) if (
+                      self.is_frame(frame) and not isinstance(mask, ast.Slice)
+                  ):
                 name = self.read_column(column)
                 read = self.frame_reader(frame)
                 rows = self.expression(mask)
                 return self.column_action(
                     node, (name,), lambda ctx: select_rows(read(ctx)[name], rows(ctx), False, ctx.check_budget)
                 )
-            case ast.Subscript(value=frame, slice=column) if self.is_frame(frame):
+            case (ast.Subscript(value=ast.Attribute(value=frame, attr="iloc"), slice=ast.Slice() as column)
+                  | ast.Subscript(value=frame, slice=column)) if self.is_frame(frame):
                 read = self.frame_reader(frame)
                 if isinstance(column, ast.Constant):
                     name = self.read_column(column)
                     return self.column_action(node, (name,), lambda ctx: read(ctx)[name])
-                rows = self.expression(column)
+                rows = self.index_expression(column)
                 return self.action(node, lambda ctx: filter_frame(read(ctx), rows(ctx), ctx.check_budget))
             case ast.Subscript(value=target, slice=column) if self.is_frame_group(target):
                 groups, name = self.expression(target), self.read_column(column)
@@ -868,8 +897,16 @@ class Interpreter:
                 receiver = self.expression(target)
                 key = self.group_key(selection)
                 return self.action(node, lambda ctx: group_lookup(receiver(ctx), key(ctx)))
+            case ast.Subscript(value=ast.Attribute(value=frame, attr="shape"), slice=index) if self.is_frame(frame):
+                if not isinstance(index, ast.Constant) or type(index.value) is not int or index.value != 0:
+                    raise self.error(node, "Use .shape[0] to count DataFrame rows.")
+                read = self.frame_reader(frame)
+                return self.action(node, lambda ctx: len(read(ctx)))
             case ast.Subscript(value=target, slice=selection):
-                positional = isinstance(target, ast.Attribute) and target.attr == "iloc"
+                # Read a single Series value by position without exposing its backing array.
+                positional = isinstance(target, ast.Attribute) and target.attr in {"iloc", "values"}
+                if positional and target.attr == "values" and isinstance(selection, ast.Slice):
+                    raise self.error(node, "Use .iloc[...] for slices or .values[position] for one value.")
                 values = self.expression(target.value if positional else target)
                 rows = self.index_expression(selection)
                 return self.action(node, lambda ctx: select_rows(values(ctx), rows(ctx), positional, ctx.check_budget))

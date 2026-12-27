@@ -512,6 +512,83 @@ temp_df = df[(df["Power_1"] == "OFF") & (df["Power_2"] == "ON")]
 temp_df.empty
 ```
 
+Use `temp_df.shape[0]` in either field to count matching rows, including
+zero for an empty result. In the sample CSV, both signals are ON in 1,360 rows.
+
+```python
+# Preparation code
+temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]
+matches = temp_df.shape[0]
+
+# Boolean expression
+matches == 1360
+```
+
+Slice `df`, `df_full` or a filtered DataFrame by row position. Positions start
+at zero and exclude the stop position. For example, `df[:5]` keeps the first
+five CSV rows, `temp_df[-1:]` keeps the last match and `temp_df[::2]` keeps every
+other match. The same slices work with `.iloc`. Both forms keep a DataFrame
+even when the result has one row or zero rows. This check requires all four
+signals to be ON together within two seconds and again after two seconds.
+
+```python
+# Preparation code
+temp_df = df[
+    (df["Power_1"] == "ON") & (df["Power_2"] == "ON") &
+    (df["Power_3"] == "ON") & (df["Power_4"] == "ON")
+]
+first = temp_df.iloc[:1]
+last = temp_df.iloc[-1:]
+
+# Boolean expression
+not first.empty and first["Seconds elapsed"].iloc[0] <= 2 < last["Seconds elapsed"].iloc[0]
+```
+
+To read a single value by row position and column name, use
+`temp_df.iloc[0]["Seconds elapsed"]` for the first match and
+`temp_df.iloc[-1]["Seconds elapsed"]` for the last. An out-of-range position
+gives **Cannot evaluate**. Guard empty results to make the check fail when
+there are no matches.
+
+```python
+# Preparation code
+temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]
+if not temp_df.empty:
+    first_time = temp_df.iloc[0]["Seconds elapsed"]
+    last_time = temp_df.iloc[-1]["Seconds elapsed"]
+
+# Boolean expression
+not temp_df.empty and last_time - first_time >= 10
+```
+
+You can also select the column first. In the sample CSV, the first and last
+matches occur at 1.4 and 14.998 seconds. This expression checks that they
+are at least 10 seconds apart.
+
+```python
+# Preparation code
+temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]
+
+# Boolean expression
+not temp_df.empty and (
+    temp_df['Seconds elapsed'].iloc[-1] - temp_df['Seconds elapsed'].iloc[0] >= 10
+)
+```
+
+Use `.values[position]` on a column in either field to read one value in
+filtered row order. Position `0` selects the first match and `-1` the last.
+
+```python
+# Preparation code
+temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]
+if not temp_df.empty:
+    first_time = temp_df['Seconds elapsed'].values[0]
+    last_time = temp_df['Seconds elapsed'].values[-1]
+
+# Boolean expression
+not temp_df.empty and last_time - first_time >= 10
+```
+
 To require at least one ON signal in each pair, combine OR and AND.
 
 ```python

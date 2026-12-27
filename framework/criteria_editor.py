@@ -475,6 +475,69 @@ def edit_custom_parameters(st, fields, prefix, dataset):
             'temp_df.empty',
             language="python",
         )
+        st.markdown("**Count rows where both signals are ON**")
+        st.caption("temp_df.shape[0] counts all matching rows. The sample CSV has 1,360 matches.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]\n'
+            'matches = temp_df.shape[0]\n\n'
+            '# Boolean expression\n'
+            'matches == 1360',
+            language="python",
+        )
+        st.markdown("**Find the first and last rows where all four signals are ON**")
+        st.caption("Use .iloc[:1] for the first match and .iloc[-1:] for the last in CSV order. "
+                   "Both slices stay empty if there are no matches. "
+                   "This check requires a match within two seconds and another after two seconds.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[\n'
+            '    (df["Power_1"] == "ON") & (df["Power_2"] == "ON") &\n'
+            '    (df["Power_3"] == "ON") & (df["Power_4"] == "ON")\n'
+            ']\n'
+            'first = temp_df.iloc[:1]\n'
+            'last = temp_df.iloc[-1:]\n\n'
+            '# Boolean expression\n'
+            'not first.empty and first["Seconds elapsed"].iloc[0] <= 2 < last["Seconds elapsed"].iloc[0]',
+            language="python",
+        )
+        st.markdown("**Read the first and last matching times directly**")
+        st.caption("Check for a match before reading a single value. "
+                   "This example requires at least 10 seconds between the first and last matches.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]\n'
+            'if not temp_df.empty:\n'
+            '    first_time = temp_df.iloc[0]["Seconds elapsed"]\n'
+            '    last_time = temp_df.iloc[-1]["Seconds elapsed"]\n\n'
+            '# Boolean expression\n'
+            'not temp_df.empty and last_time - first_time >= 10',
+            language="python",
+        )
+        st.markdown("**Select the time column first**")
+        st.caption("Use .iloc[0] and .iloc[-1] on the column to read the first and last matches. "
+                   "In the sample CSV, the times are 1.4 and 14.998 seconds.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]\n\n'
+            '# Boolean expression\n'
+            'not temp_df.empty and (\n'
+            "    temp_df['Seconds elapsed'].iloc[-1] - temp_df['Seconds elapsed'].iloc[0] >= 10\n"
+            ')',
+            language="python",
+        )
+        st.markdown("**Read the first and last times with .values**")
+        st.caption("Positions follow the filtered row order. Check for a match before reading either time.")
+        st.code(
+            '# Preparation code\n'
+            'temp_df = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON")]\n'
+            'if not temp_df.empty:\n'
+            "    first_time = temp_df['Seconds elapsed'].values[0]\n"
+            "    last_time = temp_df['Seconds elapsed'].values[-1]\n\n"
+            '# Boolean expression\n'
+            'not temp_df.empty and last_time - first_time >= 10',
+            language="python",
+        )
     with st.expander("Conditions and f-strings"):
         st.markdown("**Preparation code**")
         st.code(

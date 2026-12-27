@@ -63,7 +63,7 @@ def test_bulk_matches_full_source_with_projected_rows_and_hidden_columns(server,
     filtered = Criterion("All four signals", "custom", {
         "preparation": ('matches = df[(df["Power_1"] == "ON") & (df["Power_2"] == "ON") & '
                         '(df["Power_3"] == "ON") & (df["Power_4"] == "ON")]'),
-        "expression": 'not matches.empty and len(matches) == 1320 and matches["Seconds elapsed"].iloc[0] == 1.8',
+        "expression": 'not matches.empty and matches.shape[0] == 1320 and matches["Seconds elapsed"].values[0] == 1.8',
         "failure_message": "Unexpected matching signals",
     })
     server.save("Saved & active", [lookup, grouped, filtered])

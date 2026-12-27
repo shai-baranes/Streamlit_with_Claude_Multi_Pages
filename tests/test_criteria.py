@@ -1436,6 +1436,133 @@ times = temp_df["Seconds elapsed"]"""
     widget(app, "button", "Test criterion").click().run()
     assert any(item.value == PASS for item in app.success)
 
+    code, assertion = panel.code[2].value.split("# Boolean expression\n")
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    widget(app, "button", "Run preparation").click().run()
+    assert any("matches = 1360" in item.value for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value(assertion).run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+    code, assertion = panel.code[3].value.split("# Boolean expression\n")
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    widget(app, "button", "Run preparation").click().run()
+    for name in ("first", "last"):
+        assert any(f"{name} = DataFrame · 1 row\n" in item.value for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value(assertion).run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+    code, assertion = panel.code[4].value.split("# Boolean expression\n")
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    widget(app, "button", "Run preparation").click().run()
+    assert any("first_time = 1.4 " in item.value and "last_time = " in item.value for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value(assertion).run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+    code, assertion = panel.code[5].value.split("# Boolean expression\n")
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    widget(app, "text_area", "Boolean expression").set_value(assertion).run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+    code, assertion = panel.code[6].value.split("# Boolean expression\n")
+    widget(app, "text_area", "Preparation code").set_value(code).run()
+    widget(app, "button", "Run preparation").click().run()
+    assert any("first_time = 1.4 " in item.value and "last_time = 14.998 " in item.value for item in app.code)
+    widget(app, "text_area", "Boolean expression").set_value(assertion).run()
+    widget(app, "button", "Test criterion").click().run()
+    assert any(item.value == PASS for item in app.success)
+
+
+def test_filtered_column_values_follow_row_order_and_report_missing_positions(tmp_path):
+    source = dataset(tmp_path, "% Time,A,Label\n3,0,a\n6,1,b\n5,0,c\n4,1,d\n", ["% Time"])
+    code = """rows = df[df["A"] == 1]
+first = rows['Seconds elapsed'].values[0]
+last = rows['Seconds elapsed'].values[-1]"""
+    rule = custom_rule(
+        'first == 3 and last == 1 and rows["Label"].values[0] == "b" '
+        'and rows[::-1]["Label"].values[0] == "d" and rows["Seconds elapsed"].values[-1] == last',
+        preparation=code,
+    )
+    empty = 'rows = df[df["A"] == 9]'
+    guarded = custom_rule('not rows.empty and rows["A"].values[0] == 9', preparation=empty, name="Guarded")
+    missing = custom_rule('rows["A"].values[-1] == 9', preparation=empty, name="Empty")
+    report = verify(source, replace(STARTER, criteria=(rule, guarded, missing)))
+    assert [item.status for item in report.results] == [PASS, FAIL, BLOCKED]
+    assert "Boolean expression, line 1" in report.results[2].observed
+    with pytest.raises(ValueError, match="Unsupported syntax"):
+        criteria.validate_criterion(custom_rule('df["A"].values'))
+
+
+def test_frame_iloc_cells_use_selected_positions_and_original_values(tmp_path):
+    source = dataset(tmp_path, "% Time,A,Label\n3,0,a\n6,1,b\n5,0,c\n4,1,d\n", ["% Time"])
+    code = """rows = df[df["A"] == 1]
+first = rows.iloc[0]['Seconds elapsed']
+last = rows.iloc[-1]['Seconds elapsed']
+pos = -2"""
+    rule = custom_rule(
+        'first == 3 and last == 1 and rows.iloc[pos]["Label"] == "b" '
+        'and rows["Seconds elapsed"].iloc[0] == first and rows["Seconds elapsed"].iloc[-1] == last '
+        'and rows.iloc[::-1].iloc[0]["Label"] == "d" and df_full.iloc[-1]["A"] == 1 '
+        'and df[df["A"] == 1].iloc[0]["Label"] == "b"',
+        preparation=code,
+    )
+    empty = 'rows = df[df["A"] == 9]'
+    guarded = custom_rule('not rows.empty and rows.iloc[0]["A"] == 9', preparation=empty, name="Guarded")
+    missing = custom_rule('rows.iloc[-1]["A"] == 9', preparation=empty, name="Empty")
+    report = verify(source, replace(STARTER, criteria=(rule, guarded, missing)))
+    assert [item.status for item in report.results] == [PASS, FAIL, BLOCKED]
+    assert "Boolean expression, line 1" in report.results[2].observed
+    preview = criteria.run_preparation(source, code + '\nbad = rows.iloc[2]["Label"]')
+    assert "Preparation code, line 5" in preview.error and "out of range" in preview.error
+
+
+def test_frame_iloc_slices_keep_filtered_order_and_columns(tmp_path):
+    source = dataset(tmp_path, "% Time,A\n0,0\n1,1\n2,0\n3,1\n4,0\n")
+    rule = custom_rule(
+        'first.shape[0] == 1 and first["Seconds elapsed"].iloc[0] == 1 '
+        'and last["Seconds elapsed"].iloc[0] == 3 and rows.iloc[::-1].iloc[:1]["Seconds elapsed"].iloc[0] == 3 '
+        'and df.iloc[1:4:2]["A"].sum() == 2 and df_full.iloc[:0].iloc[-1:].empty '
+        'and df[df["A"] > 1].iloc[:1].empty',
+        preparation='rows = df[df["A"] == 1]\nfirst = rows.iloc[:1]\nlast = rows.iloc[-1:]',
+    )
+    assert verify(source, replace(STARTER, criteria=(rule,))).status == PASS
+    preview = criteria.run_preparation(source, "rows = df.iloc[::0]")
+    assert "Preparation code, line 1" in preview.error and "zero" in preview.error
+
+
+def test_frame_slices_preserve_csv_labels_and_selected_order(tmp_path):
+    source = dataset(tmp_path, "% Time,A\n0,0\n1,1\n2,0\n3,1\n4,1\n")
+    code = """rows = df_full[df["A"] == 1]
+limit = 2
+tail = rows[-limit:]
+reverse = df[::-1]
+times = reverse[df["A"] == 1]["Seconds elapsed"].tolist()"""
+    rule = custom_rule(
+        'df[1:4:2]["A"].sum() == 2 and tail[:1]["Seconds elapsed"].iloc[0] == 3 '
+        'and times[0] == 4 and times[-1] == 1 and df[:0].empty and rows[9:].shape[0] == 0 '
+        'and rows[::-1].groupby("A").size().sum() == 3 and df[:2].shape[0] == 2',
+        preparation=code,
+    )
+    assert verify(source, replace(STARTER, criteria=(rule,))).status == PASS
+    preview = criteria.run_preparation(source, "last = df[-1:]")
+    assert preview.error is None and "CSV data row\n5" in preview.output
+    for bad in ["df[::0]", "df[:1.5]"]:
+        preview = criteria.run_preparation(source, "rows = " + bad)
+        assert "Preparation code, line 1" in preview.error
+
+
+def test_frame_row_count_in_boolean_expression(tmp_path):
+    source = dataset(tmp_path, "% Time,State\n0,ON\n1,OFF\n2,ON\n")
+    rule = custom_rule('rows.shape[0] == 2 and rows[rows["State"] == "OFF"].shape[0] == 0',
+                       preparation='rows = df_full[df_full["State"] == "ON"]')
+    original = custom_rule("df.shape[0] == 3 and df_full.shape[0] == 3", name="Original rows")
+    assert verify(source, replace(STARTER, criteria=(rule, original))).status == PASS
+    with pytest.raises(ValueError, match="shape"):
+        criteria.validate_criterion(custom_rule("df.shape[1] > 0"))
+
 
 def test_frame_empty_in_preparation_and_assertion(tmp_path):
     source = dataset(tmp_path, "% Time,Power_1,Power_2\n0,OFF,ON\n1,ON,ON\n")
