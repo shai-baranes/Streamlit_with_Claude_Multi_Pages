@@ -5,6 +5,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from framework.config import ALWAYS_LOAD_COLUMNS
@@ -223,7 +224,18 @@ def test_flight_report_uses_only_the_current_datasets_snapshot(monkeypatch):
     data = json.loads(re.search(r'<script type="application/json">(.*?)</script>', report)[1])
     assert len(data["rows"]) == 300 and not data["hasSecondary"] and data["ocean"] is None
     assert data["initialState"] == {**view, "status": "paused"}
-    for key in ("projected_kmh", "actual_kmh"):
+    assert 'velocityFormat.format(value) + " m/s"' in report
+    assert report.index("<dt>Velocity</dt>") < report.index("<dt>Acceleration</dt>")
+    assert report.index('id="trajectory-acceleration"') < report.index('id="trajectory-acceleration-g"')
+    assert " m/s²" in report and " g" in report
+    assert "const standardGravity = 9.80665" in report
+    assert "const g = rate / standardGravity" in report
+    assert data["rows"][0]["acceleration_mps2"] is None
+    previous, current = data["rows"][16:18]
+    delta = current["Seconds elapsed"] - previous["Seconds elapsed"]
+    expected = (current["actual_mps"] - previous["actual_mps"]) / delta
+    assert current["acceleration_mps2"] == pytest.approx(expected, abs=1e-6)
+    for key in ("projected_mps", "actual_mps"):
         assert data["rows"][0][key] is None
         assert data["rows"][17][key] > 0
 
@@ -250,7 +262,7 @@ def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(mon
     assert data["initialState"] == {**view, "status": "paused"}
     assert data["hasSecondary"] and len(data["rows"]) == 300
     assert data["rows"][0]["Seconds elapsed"] == 0.010
-    assert data["rows"][-1]["actual_kmh"] >= data["rows"][-1]["projected_kmh"] > 0
+    assert data["rows"][-1]["actual_mps"] >= data["rows"][-1]["projected_mps"] > 0
     assert data["rows"][-1]["Seconds elapsed"] == frame["Seconds elapsed"].max()
     assert all("Seconds" not in row for row in data["rows"])
     assert data["ocean"]["altitude_km"] == [0, 0, 0, 0]

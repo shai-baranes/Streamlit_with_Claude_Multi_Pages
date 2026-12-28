@@ -14,7 +14,7 @@ from utils import REPORT_TIME_COLUMN
 MAP_COLUMNS = (ELAPSED_COLUMN, "M_POS_LONG", "M_POS_LAT")
 TRAJECTORY_COLUMNS = (*MAP_COLUMNS, "M_POS_ALT")
 SECONDARY_TRAJECTORY_COLUMNS = ("smc_pos_lon", "smc_pos_lat", "smc_pos_alt")
-VELOCITY_COLUMNS = ("projected_kmh", "actual_kmh")
+MOTION_COLUMNS = ("projected_mps", "actual_mps", "acceleration_mps2")
 EARTH_RADIUS_METERS = 6_371_000
 
 
@@ -41,7 +41,7 @@ def _report_clock(frame):
 
 
 def _mmc_velocities(route, times, positions):
-    """Measure the trailing second at each playback frame using the original track."""
+    """Measure ground and 3D speeds in m/s over the trailing second of the original track."""
     speeds = np.full((len(positions), 2), np.nan)
     if len(times) < 2:
         return speeds
@@ -76,8 +76,19 @@ def _mmc_velocities(route, times, positions):
         fraction = (seconds[start + 1] - start_time) / (seconds[start + 1] - seconds[start])
         horizontal[0] *= fraction
         spatial[0] *= fraction
-        speeds[i] = np.array([horizontal.sum(), spatial.sum()]) * (3.6 / (seconds[end] - start_time))
+        speeds[i] = np.array([horizontal.sum(), spatial.sum()]) / (seconds[end] - start_time)
     return speeds
+
+
+def _mmc_acceleration(speed, times):
+    """Signed change in displayed 3D speed per second of recorded flight."""
+    acceleration = np.full(len(speed), np.nan)
+    # Compare valid playback frames, even when a bad clock reading interrupts them.
+    valid = np.flatnonzero(np.isfinite(speed))
+    elapsed = np.diff(times[valid])
+    advancing = elapsed > 0
+    acceleration[valid[1:][advancing]] = np.diff(speed[valid])[advancing] / elapsed[advancing]
+    return acceleration
 
 
 def prepare_trajectory(
@@ -142,7 +153,10 @@ def prepare_trajectory(
         times = prepared[report_clock or ELAPSED_COLUMN].to_numpy(dtype=float)
         if report_clock:
             playback.pop(report_clock)
-        playback[list(VELOCITY_COLUMNS)] = _mmc_velocities(prepared, times, positions)
+        speeds = _mmc_velocities(prepared, times, positions)
+        playback[list(MOTION_COLUMNS)] = np.column_stack((
+            speeds, _mmc_acceleration(speeds[:, 1], times[positions])
+        ))
 
     return PreparedTrajectory(
         playback, source_rows, invalid_rows, reduced, startup_rows

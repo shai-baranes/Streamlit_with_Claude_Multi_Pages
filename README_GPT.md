@@ -155,14 +155,21 @@ Longitude, Latitude and Altitude. The simulation shows how many initial rows
 it skipped and preserves the file's elapsed time. Later zero coordinates
 are valid, including a landing at sea level. At least two samples must remain.
 
-Below the legend, **Projected velocity** shows MMC ground speed and **Actual
-velocity** includes climbs and descents. Both show km/h over the last second
+Below the legend, **Velocity** shows MMC speed in meters per second
+(m/s), including climbs and descents. It covers the last second
 of recorded flight, using all valid samples between playback frames. The player
 uses the original precision of `% Time` when available and otherwise uses
 `Seconds elapsed`. The first position shows a dash. The readings use the time
 available until a full second has passed. Across gaps, the player assumes
 constant speed between positions. Live playback and offline HTML use the same
 readings at each frame, regardless of the playback rate.
+
+**Acceleration** appears below Velocity in m/s² and g. The player divides
+the change in MMC 3D speed by the recorded seconds between the current and
+previous valid playback frames. It divides the unrounded result by 9.80665
+to display the same acceleration in g to two decimal places. Positive values indicate speeding up and negative values indicate slowing
+down. A turn at constant speed reads zero. A dash appears until two speeds at
+distinct times are available or when the current time is invalid or repeated.
 
 Use **Ocean** to toggle the translucent light-blue plane at 0 m. The first
 and last displayed positions of Flight object 1 define opposite corners.

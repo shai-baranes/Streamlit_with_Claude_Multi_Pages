@@ -115,9 +115,9 @@ def test_mmc_velocity_counts_turns_and_climbs_between_retained_frames():
         "M_POS_LAT": [32, 32 + np.degrees(40 / 6_371_000), 32], "M_POS_ALT": [100, 130, 100],
     })
     result = prepare_trajectory(frame, max_frames=2).frame
-    assert result[["projected_kmh", "actual_kmh"]].iloc[0].isna().all()
-    assert result.projected_kmh.iloc[-1] == pytest.approx(288)
-    assert result.actual_kmh.iloc[-1] == pytest.approx(360)
+    assert result[["projected_mps", "actual_mps"]].iloc[0].isna().all()
+    assert result.projected_mps.iloc[-1] == pytest.approx(80)
+    assert result.actual_mps.iloc[-1] == pytest.approx(100)
 
 
 def test_mmc_velocity_uses_full_precision_and_prorates_the_window():
@@ -127,9 +127,33 @@ def test_mmc_velocity_uses_full_precision_and_prorates_the_window():
         "M_POS_LONG": 35, "M_POS_LAT": 32, "M_POS_ALT": [100, 120.04, 120.04, 270.04],
     })
     route = prepare_trajectory(frame).frame
-    assert route.projected_kmh.iloc[1:].tolist() == [0, 0, 0]
+    assert route.projected_mps.iloc[1:].tolist() == [0, 0, 0]
     # First climb at 100 m/s, then only 0.2 s of climb in the last second.
-    assert route.actual_kmh.iloc[1:].tolist() == pytest.approx([360, 72, 180])
+    assert route.actual_mps.iloc[1:].tolist() == pytest.approx([100, 20, 50])
+    assert route.acceleration_mps2.iloc[:2].isna().all()
+    assert route.acceleration_mps2.iloc[2:].tolist() == pytest.approx([-100, 10])
+
+
+def test_mmc_acceleration_waits_for_distinct_valid_speeds():
+    frame = pd.DataFrame({
+        "% Time": ["10", "11", "11", "bad", "12", "13"],
+        "Seconds elapsed": [0, 1, 1, 1.5, 2, 3],
+        "M_POS_LONG": 35, "M_POS_LAT": 32, "M_POS_ALT": [100, 110, 900, 800, 130, 150],
+    })
+    route = prepare_trajectory(frame).frame
+    assert route.acceleration_mps2.iloc[:4].isna().all()
+    assert route.acceleration_mps2.iloc[4:].tolist() == pytest.approx([10, 0])
+
+
+def test_mmc_acceleration_uses_playback_intervals_and_full_track_speeds():
+    source = pd.DataFrame({
+        "Seconds elapsed": [0, .5, 1, 2, 3, 4, 5],
+        "M_POS_LONG": 35, "M_POS_LAT": 32, "M_POS_ALT": [100, 105, 100, 110, 130, 135, 135],
+    })
+    route = prepare_trajectory(source, max_frames=4).frame
+    assert route.actual_mps.iloc[1:].tolist() == pytest.approx([10, 20, 0])
+    assert route.acceleration_mps2.iloc[:2].isna().all()
+    assert route.acceleration_mps2.iloc[2:].tolist() == pytest.approx([5, -10])
 
 
 def test_mmc_velocity_weights_irregular_samples_by_elapsed_time():
@@ -139,7 +163,7 @@ def test_mmc_velocity_weights_irregular_samples_by_elapsed_time():
         "M_POS_LAT": 32, "M_POS_ALT": [100, 180, 120],
     })
     route = prepare_trajectory(frame).frame
-    assert route.actual_kmh.iloc[-1] == pytest.approx((40 + 60) * 3.6)
+    assert route.actual_mps.iloc[-1] == pytest.approx(40 + 60)
 
 
 def test_mmc_velocity_skips_invalid_and_repeated_times():
@@ -149,8 +173,10 @@ def test_mmc_velocity_skips_invalid_and_repeated_times():
         "M_POS_ALT": [100, 500, 900, 110, 110],
     })
     route = prepare_trajectory(frame).frame
-    assert route.actual_kmh.iloc[:3].isna().all()
-    assert route.actual_kmh.iloc[3:].tolist() == pytest.approx([36, 0])
+    assert route.actual_mps.iloc[:3].isna().all()
+    assert route.actual_mps.iloc[3:].tolist() == pytest.approx([10, 0])
+    assert route.acceleration_mps2.iloc[:4].isna().all()
+    assert route.acceleration_mps2.iloc[4] == pytest.approx(-10)
 
 
 def test_preparation_keeps_complete_secondary_route_on_shared_frames():
@@ -164,7 +190,7 @@ def test_preparation_keeps_complete_secondary_route_on_shared_frames():
     result = prepare_trajectory(frame)
     assert list(result.frame.columns) == [
         "Seconds elapsed", "M_POS_LONG", "M_POS_LAT", "M_POS_ALT", *SECONDARY_TRAJECTORY_COLUMNS,
-        "projected_kmh", "actual_kmh",
+        "projected_mps", "actual_mps", "acceleration_mps2",
     ]
     assert result.frame["Seconds elapsed"].tolist() == [0, 1]
     assert result.frame["smc_pos_alt"].tolist() == [600, 1100]

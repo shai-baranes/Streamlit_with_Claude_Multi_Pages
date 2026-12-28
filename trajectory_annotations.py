@@ -36,10 +36,10 @@ def power_on(df_full, add_annotation):
 @event(columns=['Power_3'])
 def power_on(df_full, add_annotation):
     t_event = df_full[df_full['Power_3'] == 'ON']['Seconds elapsed'].tolist()[0]
-    add_annotation(t_event, 'MMC', 'POWER#3-ON ')
+    add_annotation(t_event, 'SMC', 'POWER#3-ON ')
 
 # Uncomment to mark the last recorded ON reading on the primary trajectory.
 @event(columns=['Power_4'])
 def power_on(df_full, add_annotation):
     t_event = df_full[df_full['Power_4'] == 'ON']['Seconds elapsed'].tolist()[0]
-    add_annotation(t_event, 'MMC', 'All Powered-ON ')
+    add_annotation(t_event, 'SMC', 'All Powered-ON ')
