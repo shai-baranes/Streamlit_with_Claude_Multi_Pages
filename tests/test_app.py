@@ -63,15 +63,15 @@ def test_animated_map_requires_loaded_elapsed_time_and_coordinates():
     import pandas as pd
 
     app = AppTest.from_file(str(ROOT / 'pages' / '2_✈️_2D_Flight_Trajectory.py')).run()
-    assert app.warning and not app.get('plotly_chart')
+    assert app.warning and not app.get('bidi_component')
     frame = pd.DataFrame({'Seconds': [0, 1], 'M_POS_LAT': [32, 33], 'M_POS_LONG': [34, 35]})
     app.session_state['df_full'] = frame
     app.run()
-    assert 'Seconds elapsed' in app.warning[0].value and not app.get('plotly_chart')
+    assert 'Seconds elapsed' in app.warning[0].value and not app.get('bidi_component')
     app.session_state['df_full'] = frame.assign(**{'Seconds elapsed': ['invalid', None]})
     app.run()
     assert not app.exception and 'No usable route positions' in app.info[0].value
-    assert not app.get('plotly_chart')
+    assert not app.get('bidi_component')
 
 
 def test_trajectory_map_mode_survives_navigation_and_resets_on_import(tmp_path, monkeypatch):
@@ -89,6 +89,7 @@ def test_trajectory_map_mode_survives_navigation_and_resets_on_import(tmp_path, 
     app.session_state["pending_source"] = first
     app.run()
     app.button[-1].click().run()
+    sys.modules.pop("framework.trajectory_player", None)
     map_page = "pages/2_✈️_2D_Flight_Trajectory.py"
 
     def online_toggle():

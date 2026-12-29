@@ -20,13 +20,9 @@ function renderTrajectory({parentElement: root, data}) {
   }
 
   const route = data.route.map(([, lat], index) => project(data.unwrappedLongitudes[index], lat));
+  const areas = trajectoryPolygons(route, data.polygons, project);
   const last = route.length - 1;
-  const west = Math.min(...route.map(([x]) => x));
-  const east = Math.max(...route.map(([x]) => x));
-  const north = Math.min(...route.map(([, y]) => y));
-  const south = Math.max(...route.map(([, y]) => y));
-  let centerX = (west + east) / 2;
-  let centerY = (north + south) / 2;
+  let centerX, centerY, spanX, spanY;
   let width = 1;
   let height = 1;
   let scale = 1;
@@ -52,16 +48,58 @@ function renderTrajectory({parentElement: root, data}) {
   ).join(" ");
   select("land").setAttribute("d", mapPath(data.coast.rings, true));
   select("borders").setAttribute("d", mapPath(data.coast.borders, false));
-  // Reuse the same public world geometry for adjacent copies across the date line.
-  const firstWorld = Math.floor((west / longitudeScale + 180) / 360) - 1;
-  const lastWorld = Math.floor((east / longitudeScale + 180) / 360) + 1;
-  for (let index = firstWorld; index <= lastWorld; index++) {
-    const copy = document.createElementNS(map.namespaceURI, "use");
-    copy.setAttribute("href", "#trajectory-base-map");
-    copy.setAttribute("x", index * 360 * longitudeScale);
-    select("geography").append(copy);
-  }
   select("route").setAttribute("points", route.join(" "));
+
+  function fitVisible() {
+    const layer = select("areas");
+    layer.replaceChildren();
+    let west = Infinity, east = -Infinity, north = Infinity, south = -Infinity;
+    function include(points) {
+      for (const [x, y] of points) {
+        west = Math.min(west, x);
+        east = Math.max(east, x);
+        north = Math.min(north, y);
+        south = Math.max(south, y);
+      }
+    }
+    include(route);
+    for (const area of areas) {
+      if (!area.visible) continue;
+      include(area.ring);
+      const polygon = document.createElementNS(map.namespaceURI, "polygon");
+      polygon.setAttribute("points", area.ring.join(" "));
+      polygon.setAttribute("stroke", area.color);
+      polygon.setAttribute("fill", area.color);
+      const title = document.createElementNS(map.namespaceURI, "title");
+      title.textContent = area.name;
+      polygon.append(title);
+      layer.append(polygon);
+    }
+    centerX = (west + east) / 2;
+    centerY = (north + south) / 2;
+    spanX = Math.max(1.6 * (east - west), 0.2);
+    spanY = Math.max(1.35 * (south - north), 0.2);
+
+    // Reuse the same public world geometry for adjacent copies across the date line.
+    const geography = select("geography");
+    geography.replaceChildren();
+    const firstWorld = Math.floor((west / longitudeScale + 180) / 360) - 1;
+    const lastWorld = Math.floor((east / longitudeScale + 180) / 360) + 1;
+    for (let index = firstWorld; index <= lastWorld; index++) {
+      const copy = document.createElementNS(map.namespaceURI, "use");
+      copy.setAttribute("href", "#trajectory-base-map");
+      copy.setAttribute("x", index * 360 * longitudeScale);
+      geography.append(copy);
+    }
+  }
+
+  function drawCrossings() {
+    // Keep the marks short on screen at any zoom, including after a refit.
+    const marks = crossingSegments(route, areas, step, 10 / scale);
+    for (const [kind, lines] of Object.entries(marks)) {
+      select(kind).setAttribute("d", lines.map(line => "M" + line.join(" L")).join(" "));
+    }
+  }
 
   function pointDetails(index) {
     const [time, lat, lon] = data.route[index];
@@ -90,10 +128,10 @@ function renderTrajectory({parentElement: root, data}) {
 
   function drawMap() {
     // Level nine fits the route in the available viewport. Each two steps double the scale.
-    scale = Math.min(width / Math.max(1.6 * (east - west), 0.2),
-                     height / Math.max(1.35 * (south - north), 0.2)) * 2 ** ((zoom.valueAsNumber - 9) / 2);
+    scale = Math.min(width / spanX, height / spanY) * 2 ** ((zoom.valueAsNumber - 9) / 2);
     world.setAttribute("transform",
       `translate(${width / 2} ${height / 2}) scale(${scale}) translate(${-centerX} ${-centerY})`);
+    drawCrossings();
     drawCurrent();
   }
 
@@ -105,6 +143,7 @@ function renderTrajectory({parentElement: root, data}) {
     current.querySelector("title").textContent = pointDetails(step);
     timeLabel.textContent = elapsed;
     position.textContent = pointDetails(step);
+    drawCrossings();
     drawCurrent();
   }
 
@@ -200,6 +239,13 @@ function renderTrajectory({parentElement: root, data}) {
     drawMap();
   }).observe(map);
 
+  // Refitting the view leaves the current playback timer and frame alone.
+  polygonControls(select("polygons"), areas, () => {
+    fitVisible();
+    zoom.value = 9;
+    zoom.oninput();
+  });
+  fitVisible();
   zoom.oninput();
   marker.oninput();
   duration.oninput();

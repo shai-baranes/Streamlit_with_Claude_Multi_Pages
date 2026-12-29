@@ -1,0 +1,56 @@
+.trajectory-polygons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem 1rem;
+  margin: .5rem 0;
+  color: var(--st-text-color, inherit);
+}
+.trajectory-polygons:empty {display: none}
+.trajectory-polygons label {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 2.25rem;
+  max-width: 100%;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.trajectory-polygons label span {
+  flex: none;
+  width: .95rem;
+  height: .95rem;
+  box-sizing: border-box;
+  border: 2px solid;
+  border-radius: .2rem;
+}
+.trajectory-polygons input {
+  appearance: none;
+  flex: none;
+  cursor: pointer;
+  margin: 0;
+  width: 2rem;
+  height: 1.125rem;
+  background: #667482;
+  border-radius: 1rem;
+}
+.trajectory-polygons input::before {
+  content: "";
+  display: block;
+  background: white;
+  border-radius: 50%;
+  width: .875rem;
+  height: .875rem;
+  margin: .125rem;
+}
+.trajectory-polygons input:checked {background: #166ac0}
+.trajectory-polygons input:checked::before {transform: translateX(.875rem)}
+.trajectory-polygons input:focus-visible {outline: 2px solid currentColor; outline-offset: 3px}
+@media (forced-colors: active) {
+  .trajectory-polygons input {appearance: auto}
+  .trajectory-polygons input::before {display: none}
+}
+
+.trajectory-crossing-key {display:flex;gap:1rem;margin-left:auto}
+.trajectory-crossing-key span {display:flex;gap:.4rem;align-items:center}
+.trajectory-crossing-key span::before {content:"";width:1.4rem;border-top:4px solid;border-color:inherit}

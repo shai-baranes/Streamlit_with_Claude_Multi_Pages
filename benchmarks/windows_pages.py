@@ -102,7 +102,7 @@ def server_worker(args):
                         raise RuntimeError(str(app.exception))
 
                 section["first"] = measured(run, 1)
-                if name == "2d" and not app.get("plotly_chart"):
+                if name == "2d" and "trajectory_2d_component" not in app.session_state:
                     raise RuntimeError("CSV has no usable 2D route.")
                 if name == "3d" and "trajectory_3d_component" not in app.session_state:
                     raise RuntimeError("CSV has no usable 3D route.")

@@ -270,8 +270,34 @@ def test_flight_report_uses_trimmed_endpoints_and_preserves_ocean_visibility(mon
         assert set(data["ocean"][axis]) == {frame[axis].iloc[1], frame[axis].iloc[-1]}
 
 
+def test_batch_trajectory_uses_polygon_defaults(tmp_path, monkeypatch):
+    import trajectory_polygons
+    from framework.batch_html import ReportDestination, run_page
+
+    # Bulk generation has no live browser. Its HTML still needs hidden areas.
+    examples = [dict(area) for area in trajectory_polygons.POLYGONS]
+    examples[0]["visible_by_default"] = True
+    examples[1]["name"] = "</script><span>North</span>"
+    monkeypatch.setattr(trajectory_polygons, "POLYGONS", examples)
+    source = ROOT / "synthetic_sales_data_real_header.csv"
+    dataset = load_dataset(source, source.name, ALWAYS_LOAD_COLUMNS)
+    page = ROOT / "pages" / "2_✈️_2D_Flight_Trajectory.py"
+    output = ReportDestination(tmp_path)
+    run_page(page, dataset, output)
+    assert not output.error and output.filename
+    html = (tmp_path / output.filename).read_text(encoding="utf-8")
+    payload = json.loads(re.search(r'<script type="application/json">(.*?)</script>', html)[1])
+    assert [area["visible"] for area in payload["polygons"]] == [True, False]
+    assert payload["polygons"][1]["name"] == examples[1]["name"]
+    assert examples[1]["name"] not in html
+    assert "plotly.min.js" not in html
+
+
 def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path):
     from framework import trajectory_export
+
+    def player_data(app):
+        return json.loads(app.get("bidi_component")[0].proto.json)
 
     reports = collect_documents(monkeypatch)
     page = ROOT / "pages" / "2_✈️_2D_Flight_Trajectory.py"
@@ -293,6 +319,8 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
             dataset = load_dataset(source, source.name, ["Seconds", "M_POS_LAT", "M_POS_LONG"],
                                    seconds_range=(start, 0.030))
             app.session_state["df_full"] = dataset.frame
+            # Each AppTest starts a separate Streamlit component registry.
+            monkeypatch.delitem(sys.modules, "framework.trajectory_player", raising=False)
             app.run()
         first.slider[0].set_value(8)
         first.slider[1].set_value(23)
@@ -301,12 +329,16 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         assert not first.exception and not second.exception
         assert not reports
         for app in (first, second):
-            spec = json.loads(app.get("plotly_chart")[0].proto.spec)
-            assert spec["data"][0]["type"] == "scatter"
-            assert len(spec["data"]) == 3
+            player = player_data(app)
+            assert not player["online"]
+            assert len(player["polygons"]) == 2
+            assert all(not area["visible"] for area in player["polygons"])
             assert [w.label for w in app.toggle] == ["Use online map (OpenStreetMap)"]
-            assert spec["layout"]["images"][0]["source"].startswith("data:image/svg+xml;base64,")
-            assert "map" not in spec["layout"]
+            assert player["layout"]["images"][0]["source"].startswith("data:image/svg+xml;base64,")
+            assert "map" not in player["layout"]
+        first.session_state["legacy:" + page.stem + ":polygon_selection"] = {
+            "version": player_data(first)["version"], "visible": [True, False],
+        }
         online = next(w for w in first.toggle if w.label.startswith("Use online map"))
         online.set_value(True).run()
         assert not first.exception
@@ -316,7 +348,7 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         app.button[0].click().run()
         assert not app.exception
         assert len(app.download_button) == 1
-        assert len(app.get("plotly_chart")) == 1
+        assert len(app.get("bidi_component")) == 1
 
     payloads = []
     for app, report in zip((first, second), reports, strict=True):
@@ -325,23 +357,19 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         assert "open-street-map" not in report
         assert "Plotly.newPlot" not in report
         payload = json.loads(re.search(r'<script type="application/json">(.*?)</script>', report)[1])
-        spec = json.loads(app.get("plotly_chart")[0].proto.spec)
-        labels = [f"{row[0]:.3f} s" for row in payload["route"]]
-        assert spec["data"][2]["text"] == labels[:1]
-        assert [step["label"] for step in spec["layout"]["sliders"][0]["steps"]] == labels
-        assert [frame["data"][1]["text"][0] for frame in spec["frames"]] == labels
-        assert len({frame["name"] for frame in spec["frames"]}) == len(labels)
+        player = player_data(app)
+        assert player["route"] == payload["route"]
+        assert player["polygons"] == payload["polygons"]
+        assert [area["visible"] for area in payload["polygons"]] == [app is first, False]
+        assert "trajectory-entry" in report and "trajectory-exit" in report
+        assert "function crossingSegments(" in report
         assert payload["coast"]["rings"] and "Natural Earth" in payload["coast"]["source"]
         assert payload["coast"]["bounds"] == [-180, -90, 180, 90]
         assert payload["coast"]["borders"]
         assert "Use online map" not in report
         assert "Show all route points" not in report
         assert "showPoints" not in payload
-        assert len(spec["data"]) == 3
-        if app is first:
-            assert spec["layout"]["map"]["style"] == "open-street-map"
-        else:
-            assert spec["data"][0]["type"] == "scatter"
+        assert player["online"] is (app is first)
         payloads.append(payload)
 
     keys = ("zoom", "markerSize", "frameDuration")

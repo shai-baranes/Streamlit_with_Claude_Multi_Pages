@@ -137,11 +137,51 @@ The embedded map uses Natural Earth 1:110 million land (v4.1.0) and
 country boundaries (v5.1.0), rounded to 0.001° in the bundled asset.
 It provides approximate geographic context at close zoom. Small islands may
 be omitted, and borders follow Natural Earth's de facto convention. Level 9
-fits the route to the viewport. The offline display uses a local longitude
-scale and continuous longitudes across the international date line.
+fits the route and visible polygons with space on every side. The offline
+display uses a local longitude scale and continuous longitudes across the international date line.
 [Natural Earth land data](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/)
 and [boundary data](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/110m-admin-0-boundary-lines/)
 are public domain. No additional dependency or map service is needed.
+
+### Show polygons on the 2D flight map
+
+On **Animated Trajectory 2**, turn on **South zone** or **North zone** to see
+different stretches of the sample flight. Both examples start off. Each switch
+refits the map to the whole route and all visible areas. Playback continues at
+the selected speed, and a paused flight stays at the same frame.
+
+Short green sections mark entry into a visible area. Red sections mark exit.
+The rest of the traveled path stays blue, including the stretch inside an area. The player
+checks the lines between the displayed positions, up to 120 per flight.
+One step can cross a narrow area twice. A turn omitted during sampling can
+change which crossings appear. Hiding an area also hides its crossing marks.
+
+To add an area, edit `trajectory_polygons.py` beside `run_server.py` on the
+server. Add a dictionary to `POLYGONS`, save the file and restart Streamlit.
+The file runs with the server's Python permissions. Use **longitude first**,
+then latitude, in degrees. Repeat the first pair at the end to close the shape.
+
+```python
+{
+    "name": "Training area",
+    "visible_by_default": True,
+    "points": [
+        (34.96, 32.31),
+        (35.10, 32.31),
+        (35.03, 32.41),
+        (34.96, 32.31),
+    ],
+},
+```
+
+Use at least three distinct vertices, with longitude from −180 to 180 and
+latitude from −90 to 90. The page warns about invalid entries and skips them.
+Unnamed areas receive labels such as `Polygon 2`. Colors follow file order.
+Omitting `visible_by_default` starts the polygon hidden.
+
+Manual HTML reports open with the current polygon selections. Batch reports
+use the Python defaults. Both include **all polygon names and coordinates**,
+even for hidden areas, so recipients can toggle them offline.
 
 ### Play and export a 3D flight simulation
 
