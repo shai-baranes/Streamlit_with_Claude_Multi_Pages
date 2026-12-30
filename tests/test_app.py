@@ -279,6 +279,38 @@ for name in ['first.py', 'second.py']:
     assert app.multiselect[1].value == []
     assert app.session_state['legacy:first:selected_columns_ordered'] == ['b']
 
+@pytest.mark.parametrize("page_name", ["2_📈_Stacked_Values_Enhanced.py", "2_📚_Stacked_Values.py"])
+def test_stacked_csv_spans_loaded_interval_from_middle_page(tmp_path, monkeypatch, page_name):
+    from io import BytesIO
+
+    import pandas as pd
+    import streamlit as st
+    from framework import grid
+
+    source = tmp_path / "readings.csv"
+    source.write_text("% Time,Date,Reading\n" + "".join(
+        f"{100 + i},2024-01-01,{i}\n" for i in range(7)
+    ))
+    frame = load_projection(source, ["Date", "% Time", "Reading", "Seconds elapsed"], seconds_range=(1, 5))
+    downloads = []
+    monkeypatch.setattr(grid, "MAX_PREVIEW", 2)
+    monkeypatch.setattr(grid, "original_aggrid", lambda frame, **kwargs: {"data": frame})
+    monkeypatch.setattr(st, "download_button", lambda label, data, **kwargs: downloads.append(data))
+    app = AppTest.from_file(str(ROOT / "pages" / page_name))
+    app.session_state["df_full"] = frame
+    app.run()
+    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(["Reading"]).run()
+    next(w for w in app.selectbox if w.label == "View mode").set_value("Full").run()
+    next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
+    assert not app.exception and not downloads
+    next(w for w in app.button if w.label == "Prepare CSV export").click().run()
+    assert not app.exception
+    exported = pd.read_csv(BytesIO(downloads.pop()))
+    assert exported["Reading"].tolist() == [1, 2, 3, 4, 5]
+    if "Seconds elapsed" in exported:
+        assert exported["Seconds elapsed"].tolist() == [1, 2, 3, 4, 5]
+
+
 def test_stacked_selection_and_initial_mode():
     page = next((ROOT / 'pages').glob('*Stacked_Values_Enhanced.py'))
     app = AppTest.from_file(str(page))

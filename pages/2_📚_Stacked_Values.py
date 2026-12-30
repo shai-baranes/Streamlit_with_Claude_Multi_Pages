@@ -1,5 +1,6 @@
 import streamlit
 from functools import cache
+from io import BytesIO
 from pathlib import Path
 # Namespace widget persistence so legacy pages retain independent selections.
 from framework.state import current_html_export, ui
@@ -427,6 +428,15 @@ def append_associated_columns(columns) -> None:
 st.html(Path(__file__).resolve().parents[1] / "framework" / "criteria_editor.css")
 
 
+def export_table(rows, selected_columns):
+    # Match the grid's elapsed display and omit the internal row ID.
+    table = rows.loc[:, [ELAPSED_COLUMN, DELTA_COLUMN, *selected_columns]]
+    table[ELAPSED_COLUMN] = table[ELAPSED_COLUMN].map(
+        lambda value: "0" if float(value) == 0 else f"{float(value):.3f}"
+    )
+    return table
+
+
 @st.fragment
 def render_stacked_table() -> None:
     st.subheader("Stacked event table")
@@ -566,7 +576,7 @@ def render_stacked_table() -> None:
 
     def page_context(page_df, start):
         # This read-only grid can return its previous selection's data after paging.
-        # Use the actual slice sent to the browser for both table downloads.
+        # Capture the slice sent to the browser for the page-sized SVG.
         nonlocal visible_df, page_bits
         visible_df = page_df
         if change_bits is None:
@@ -626,22 +636,25 @@ def render_stacked_table() -> None:
         st.dataframe(selected_full_row, width="stretch")
 
     with st.container(horizontal=True):
-        prepare_csv = st.button("Prepare CSV export")
+        prepare_csv = st.button(
+            "Prepare CSV export",
+            help="Save all matching rows across every grid page in the loaded interval.",
+        )
         prepare_svg = st.button(
             "Prepare SVG export",
             help="Save the current grid page as a vector image, including rows reached by scrolling.",
             disabled=visible_df.empty,
         )
-    if prepare_csv or prepare_svg:
-        # Match the grid's elapsed display and omit the internal row ID.
-        table = visible_df.loc[:, [ELAPSED_COLUMN, DELTA_COLUMN, *selected_columns]]
-        table[ELAPSED_COLUMN] = table[ELAPSED_COLUMN].map(
-            lambda value: "0" if float(value) == 0 else f"{float(value):.3f}"
-        )
     if prepare_csv:
+        # Bound formatting memory independently of grid pagination, including for wide views.
+        csv = BytesIO()
+        chunk_rows = max(1, 100_000 // len(view_df.columns))
+        for start in range(0, max(1, len(view_df)), chunk_rows):
+            rows = view_df.iloc[start:start + chunk_rows]
+            export_table(rows, selected_columns).to_csv(csv, index=False, header=start == 0)
         st.download_button(
             label="⬇️ Download filtered data as CSV",
-            data=table.to_csv(index=False).encode("utf-8"),
+            data=csv.getvalue(),
             file_name="filtered_sales_data.csv",
             mime="text/csv",
         )
@@ -649,7 +662,7 @@ def render_stacked_table() -> None:
         from framework.stacked_svg import InteractiveExportTooLarge, render_table_svg
 
         try:
-            svg = render_table_svg(table, compare_cols, page_bits)
+            svg = render_table_svg(export_table(visible_df, selected_columns), compare_cols, page_bits)
         except InteractiveExportTooLarge:
             st.warning("SVG exceeds the export size limit. Select fewer columns or narrow the filters.")
         else:

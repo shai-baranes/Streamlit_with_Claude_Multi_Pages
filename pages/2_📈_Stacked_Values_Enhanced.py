@@ -1,3 +1,5 @@
+from io import BytesIO
+
 import streamlit as st
 # Namespace widget persistence so legacy pages retain independent selections.
 from framework.state import ui
@@ -430,15 +432,21 @@ def render_stacked_table() -> None:
 
     if selected_full_row is not None:
         st.markdown("**Selected source row**")
-        st.dataframe(selected_full_row, use_container_width=True)
+        st.dataframe(selected_full_row, width="stretch")
     
 
     # ── Download ──────────────────────────────────────────────────────────────────
     # Generate the full export only after an explicit request.
-    if st.button("Prepare CSV export"):
+    if st.button(
+        "Prepare CSV export",
+        help="Save all matching rows across every grid page in the loaded interval.",
+    ):
+        # The grid response contains only the preview. Pandas writes the full view in chunks.
+        csv = BytesIO()
+        view_df.to_csv(csv, index=False)
         st.download_button(
             label="⬇️ Download filtered data as CSV",
-            data=visible_df.to_csv(index=False).encode("utf-8"),
+            data=csv.getvalue(),
             file_name="filtered_sales_data.csv",
             mime="text/csv",
         )

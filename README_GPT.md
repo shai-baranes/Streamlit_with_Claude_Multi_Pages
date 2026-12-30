@@ -894,7 +894,12 @@ The table finds changes before applying column filters. For example, two
 transitions to ON separated by an OFF reading both appear when you select ON.
 The first matching event shows a dash in **Dt [ms]**. Later events measure the
 gap from the preceding match, even across grid pages. Cell highlights still
-identify the original changes. CSV and SVG downloads use the filtered grid page.
+identify the original changes.
+
+On both Stacked Values pages, **Prepare CSV export** includes all matching rows
+across every **Grid page** in the applied **Seconds elapsed interval**. The CSV
+keeps the selected columns and view mode. Choose **Full** for every matching
+reading or a stacked mode for the event rows. SVG captures the current grid page.
 
 The server stores names and column settings in
 `local_data/stacked_seconds_presets.sqlite3` under the app installation.
@@ -1531,7 +1536,7 @@ The [native Streamlit uploader buffers files in RAM](https://docs.streamlit.io/k
 
 Parquet caches selected projections only. Adding columns reads the retained CSV and produces a different projection. Cache read/write failures fall back to CSV. Automatic conversion stays disabled: enable it only after representative conversion plus three reads beats four CSV reads **and** peak memory does not increase. [Arrow supports projected Parquet reads](https://arrow.apache.org/docs/python/parquet.html); current caches already contain the selected projection.
 
-Legacy charts retain their calculations and may be heavier than the Engineering Explorer. AgGrid previews are bounded and open the page containing the selected source row when expanding stacked mode; the Grid page control exposes the remaining rows. The enhanced legacy export retains its existing visible-grid export semantics. Engineering Explorer is the full-filtered-result export path.
+Legacy charts retain their calculations and may be heavier than the Engineering Explorer. AgGrid previews are bounded and open the page containing the selected source row when expanding stacked mode. The Grid page control exposes the remaining rows. Both Stacked Values pages prepare CSV downloads from the full filtered view on request.
 
 ### Offline Windows page benchmark
 
@@ -1645,6 +1650,12 @@ Open **Configure** to search for columns, reorder them, or change the stacking
 mode. The first displayed column is the anchor. **Apply** updates the table
 and **Cancel** discards edits. Open **Manage presets** inside the editor to
 save, update, rename, or delete a preset, then apply the changes.
+
+Select a row in **Stacked by Left** and switch to **Stacked by All** or **Full**,
+or switch from **Stacked by All** to **Full**. The report opens the page
+containing that reading and scrolls it just below the column headings. Near the
+end of a page, it scrolls as far as the remaining rows allow. If a filter or
+exclusion removes the reading, the selection clears.
 
 In the offline HTML toolbar, **Download SVG** saves the current table page
 directly as `Stacked-Values.svg`. It follows the applied view, including

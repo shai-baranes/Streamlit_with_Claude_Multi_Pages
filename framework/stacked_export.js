@@ -213,10 +213,12 @@ function renderStacked({parentElement: root, data}) {
   function commitView(config, active, resetFilters = false) {
     const changed = resetFilters || !sameSettings(config, view);
     const activeChanged = active !== view.active;
+    const expanding = config.mode !== view.mode &&
+      (view.mode === "Stacked by Left" || config.mode === "Full");
     view = {...config, active};
     if (changed) {
       rebuildEvents();
-      renderTable();
+      renderTable({restoreSelection: expanding});
     }
     renderToolbar();
     return changed || activeChanged;
@@ -367,7 +369,7 @@ function renderStacked({parentElement: root, data}) {
     presetPicker.disabled = !presets.length;
   }
 
-  function renderTable(focusPageControl) {
+  function renderTable({focusPageControl, restoreSelection = false} = {}) {
     tableArea.replaceChildren();
     svgButton.disabled = !events.length;
     if (!view.selected.length) {
@@ -391,10 +393,10 @@ function renderStacked({parentElement: root, data}) {
     if (pages > 1) {
       const pagination = node(strip, "nav", null, "stacked-pagination");
       pagination.setAttribute("aria-label", "Event pages");
-      const previous = button(pagination, "Previous", () => {page--; renderTable("previous");});
+      const previous = button(pagination, "Previous", () => {page--; renderTable({focusPageControl: "previous"});});
       previous.disabled = page === 0;
       node(pagination, "span", "Page " + (page + 1) + " of " + pages);
-      const next = button(pagination, "Next", () => {page++; renderTable("next");});
+      const next = button(pagination, "Next", () => {page++; renderTable({focusPageControl: "next"});});
       next.disabled = page + 1 === pages;
       if (focusPageControl) {
         const focusNext = focusPageControl === "next" ? !next.disabled : previous.disabled;
@@ -495,6 +497,10 @@ function renderStacked({parentElement: root, data}) {
     focusRow = selectedRow ?? body.firstElementChild;
     focusRow.tabIndex = 0;
     showSource(current);
+    if (restoreSelection && selectedRow) {
+      // Align below the sticky header. The browser clamps scrolling at the page end.
+      scroll.scrollTop = selectedRow.getBoundingClientRect().top - head.getBoundingClientRect().bottom;
+    }
   }
 
   function openEditor(trigger) {

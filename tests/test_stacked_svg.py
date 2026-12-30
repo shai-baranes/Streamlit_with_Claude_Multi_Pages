@@ -29,7 +29,7 @@ def test_standalone_svg_escapes_text_and_marks_changes_across_bytes():
 
 
 @pytest.mark.parametrize("mode", ["Full", "Stacked by Left", "Stacked by All"])
-def test_table_download_uses_only_current_page_and_applied_columns(monkeypatch, mode):
+def test_csv_spans_all_pages_while_svg_uses_current_page(monkeypatch, mode):
     downloads = {}
     monkeypatch.setattr(grid, "MAX_PREVIEW", 2)
     # The component's last event can refer to an earlier page.
@@ -53,17 +53,24 @@ def test_table_download_uses_only_current_page_and_applied_columns(monkeypatch, 
         assert not app.exception
 
     prepare("CSV")
-    expected = "0.020,10,b,2\n0.030,10,c,3" if mode == "Full" else "0.030,20,c,3"
-    csv = "Seconds elapsed,Dt [ms],B,A\n" + expected
-    assert downloads.pop("filtered_sales_data.csv").decode().strip() == csv
+    header = "Seconds elapsed,Dt [ms],B,A\n"
+    first_page = "0,-,a,0\n0.010,10,b,1\n"
+    second_page = "0.020,10,b,2\n0.030,10,c,3" if mode == "Full" else "0.030,20,c,3"
+    assert downloads.pop("filtered_sales_data.csv").decode().strip() == header + first_page + second_page
     assert not downloads
     prepare("SVG")
     root = ET.fromstring(downloads.pop("Stacked-Values.svg"))
     texts = root.findall(SVG + "text")
-    assert [node.text for node in texts] == csv.replace("\n", ",").split(",")
+    assert [node.text for node in texts] == (header + second_page).replace("\n", ",").split(",")
     highlighted = [node.text for node in texts if node.get("fill") == "#613b09"]
     assert highlighted == (["c"] if mode == "Stacked by All" else [])
 
     monkeypatch.setattr(stacked_svg, "MAX_INTERACTIVE_EXPORT_MB", 0)
     prepare("SVG")
     assert not downloads and any("SVG exceeds" in w.value for w in app.warning)
+
+    # Header filters apply to the result across pages, after event detection.
+    app.session_state[f"legacy:{PAGE.stem}:column_filters"] = {"B": {"all": False, "values": ["a", "c"]}}
+    app.run()
+    prepare("CSV")
+    assert downloads.pop("filtered_sales_data.csv").decode().strip() == header + "0,-,a,0\n0.030,30,c,3"
