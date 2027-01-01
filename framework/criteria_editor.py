@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit
 
 from framework.criteria import (BLOCKED, DECIMAL_PRECISION, FAIL, PASS, STARTER, RESPONSE_CONDITIONS, RESPONSE_TIMING_MODES,
-                                RULES, TRIGGER_CONDITIONS, Criterion, channel_state_suggestions,
+                                RULES, TRIGGER_CONDITIONS, Criterion, LinkedPair, channel_state_suggestions, linked_columns,
                                 combination_suggestions, combination_value, default_criterion, expected_condition,
                                 format_response_interval, response_interval,
                                 run_draft_criterion, run_preparation, validate_criterion)
@@ -16,6 +16,7 @@ from framework.criteria_expression import (CODE_LIMIT, GROUP_REDUCTIONS, MESSAGE
                                            STRING_METHODS, strip_debug_prints)
 from framework.criteria_store import SuiteError, authorize_deletion, deletion_password
 from framework.config import ELAPSED_COLUMN
+from framework.data import prepared_result
 
 EXAMPLES = {
     "sampling": "Check the gap between consecutive timestamps. A 10 ms target with 10% tolerance accepts 9–11 ms.",
@@ -24,6 +25,7 @@ EXAMPLES = {
     "range": "Check every reading against inclusive limits. Optionally require a reading within a narrower range.",
     "allowed": "Allow OFF, ON, and FAULT while requiring OFF and ON to appear at least once.",
     "allowed_combinations": "Check that component versions or other values coexist in an approved combination.",
+    "linked_pair": "Link changes in two text columns, such as ON_1 and ON_2. Each selected change needs one match.",
     "expected_sequence": "For example, check Power_1 changing to ON, then Mode changing to 2 or 3. Any complete alternative passes.",
 }
 FIELD_PAIRS = {"target": "tolerance", "before": "after", "lower": "upper",
@@ -47,7 +49,11 @@ def initialize_rule_fields(st, rule, prefix):
     st.set_widget_value(prefix + "enabled", rule.enabled)
     if rule.kind == "range":
         st.set_widget_value(prefix + "require_expected_range", rule.options.get("expected_lower") is not None)
+    if rule.kind == "linked_pair":
+        initialize_links(st, prefix, rule.options)
     for field in RULES[rule.kind].parameters:
+        if field.kind == "pairs":
+            continue
         value = rule.options.get(field.key, field.default)
         if field.kind == "combinations":
             initialize_combination_table(st, rule.options["columns"], value)
@@ -98,6 +104,8 @@ def edit_parameters(st, kind, prefix, dataset):
     fields = {field.key: field for field in RULES[kind].parameters}
     options = {}
     report_time = dataset.header.report_time if dataset.header else None
+    if kind == "linked_pair":
+        return edit_linked_pairs(st, fields, prefix, dataset, report_time)
     if kind == "trigger_response":
         return edit_trigger_response(st, fields, prefix, dataset, report_time)
     if kind == "custom":
@@ -704,6 +712,150 @@ def preview_custom_criterion(st, dataset, rule):
         show_debug_output(st, output)
 
 
+def new_link(st, prefix, values=(None, None)):
+    key = f"{prefix}pair_{uuid4().hex}"
+    for side, value in enumerate(values):
+        st.set_widget_value(f"{key}_{side}", value)
+    return key
+
+
+def clear_link(st, key):
+    for side in range(2):
+        name = f"{key}_{side}"
+        st.session_state.pop(name, None)
+        streamlit.session_state.pop(f"value:{st.scope}:{name}", None)
+
+
+def clear_links(st):
+    for key in st.session_state.pop("link_rows", []):
+        clear_link(st, key)
+
+
+def initialize_links(st, prefix, options):
+    clear_links(st)
+    pairs = options["pairs"]
+    keys = [new_link(st, prefix, pair) for pair in pairs] or [new_link(st, prefix)]
+    st.session_state["link_rows"] = keys
+    span = options.get("span", ())
+    st.set_widget_value(prefix + "use_span", bool(span))
+    for name, value in zip(("start", "end"), span):
+        st.set_widget_value(prefix + name, keys[pairs.index(value)])
+    if not span:
+        st.set_widget_value(prefix + "start", None)
+        st.set_widget_value(prefix + "end", None)
+    for side in ("left", "right"):
+        st.session_state[prefix + side + "_source"] = options[side]
+        st.set_widget_value(prefix + side + "_search", "")
+
+
+def linked_choices(st, dataset, prefix, side, column):
+    if not column:
+        return ()
+    key = prefix + side + "_search"
+    def suggestions(query):
+        cache = dataset.prepared.setdefault("linked_values", {})
+        lookup = column, query
+        if lookup not in cache:
+            result = channel_state_suggestions(dataset, column, linked=True, search=query)
+            if len(cache) >= 8:
+                cache.pop(next(iter(cache)))
+            cache[lookup] = result
+        return cache[lookup]
+
+    states = suggestions("")
+    # Search the retained CSV for states beyond the preview limit.
+    if states and states.limited:
+        query = st.text_input(f"Search {column} across the CSV", key=key, max_chars=256)
+        if query:
+            states = suggestions(query)
+        if states and states.limited:
+            st.caption("Suggestions are limited. Narrow the search to find additional states.")
+    return states.values if states else ()
+
+
+def edit_linked_pairs(st, fields, prefix, dataset, report_time):
+    def edit(name):
+        return edit_parameter(st, fields[name], prefix, dataset.available, report_time)
+
+    options = {"time": edit("time")}
+    keys = st.session_state["link_rows"]
+    try:
+        available = prepared_result(dataset, dataset.frame, "linked_columns", lambda: linked_columns(dataset))
+        if len(available) < 2:
+            st.warning("This CSV needs two columns with text states.")
+        suggestions = []
+        for number, (side, area) in enumerate(zip(("left", "right"), st.columns(2))):
+            with area:
+                source_key = prefix + side + "_source"
+                column = edit_parameter(st, fields[side], prefix, available, None)
+                # Widget callbacks already stored the new choice when the dialog reruns.
+                if st.session_state[source_key] != column:
+                    st.session_state[source_key] = column
+                    for key in keys:
+                        st.set_widget_value(f"{key}_{number}", None)
+                    st.set_widget_value(prefix + side + "_search", "")
+                options[side] = column
+                suggestions.append(linked_choices(st, dataset, prefix, side, column))
+    except (ValueError, OSError) as error:
+        st.error(f"Could not read linked states. {error}")
+        if st.button("Cancel", key=prefix + "cancel_read"):
+            dismiss_editor(st)
+            st.rerun()
+        st.stop()
+
+    st.markdown("**Linked values**")
+    pairs = {}
+    for index, key in enumerate(keys, 1):
+        left, right, remove = st.columns([2, 2, 1], vertical_alignment="bottom")
+        values = []
+        for side, area in enumerate((left, right)):
+            with area:
+                field = f"{key}_{side}"
+                selected = st.session_state[field]
+                choices = suggestions[side]
+                # Preserve saved pairs when reopening against a subset of the source.
+                if selected and selected not in choices:
+                    choices = (*choices, selected)
+                value = st.selectbox(f"Pair {index} · Value {side + 1}", choices, key=field,
+                                     index=None, disabled=not choices)
+                values.append(value or "")
+        pairs[key] = tuple(values)
+        with remove:
+            if st.button("Remove", key=key + "_remove", disabled=len(keys) == 1):
+                keys.remove(key)
+                clear_link(st, key)
+                st.rerun()
+    if st.button("Add pair", key=prefix + "add_pair"):
+        keys.append(new_link(st, prefix))
+        st.rerun()
+    options["pairs"] = tuple(pairs.values())
+    st.markdown("**Delay between columns**")
+    for field, choices, area in zip(("direction", "mode"), (LinkedPair.directions, LinkedPair.modes), st.columns(2)):
+        with area:
+            options[field] = st.selectbox(fields[field].label, choices, key=prefix + field)
+    options["maximum"] = edit("maximum").strip() or None
+    st.caption("Blank or 0 ms requires simultaneous changes after both columns initialize.")
+    options.update(span=(), duration=None, tolerance=None)
+    if st.checkbox("Check time span between pairs", key=prefix + "use_span"):
+        def label(key):
+            return " ↔ ".join(pairs[key])
+
+        endpoints = []
+        for name, area in zip(("start", "end"), st.columns(2)):
+            with area:
+                selected = st.selectbox(f"{name.title()} pair", keys, key=prefix + name,
+                                        index=None, format_func=label)
+                endpoints.append(pairs.get(selected, ("", "")))
+        options["span"] = tuple(endpoints)
+        left, right = st.columns(2)
+        with left:
+            options["duration"] = edit("duration").strip() or None
+        with right:
+            options["tolerance"] = edit("tolerance").strip() or None
+        st.caption("Each column must reach the first subsequent end within the expected span ± tolerance.")
+    return options
+
+
 def cached_channel_states(st, dataset, channel):
     if channel not in dataset.available:
         return None
@@ -812,6 +964,7 @@ def dismiss_editor(st):
     st.session_state.pop("preparation_preview", None)
     st.session_state.pop("combination_table", None)
     st.session_state.pop("combination_discovery", None)
+    clear_links(st)
     clear_sequence_editor(st)
     clear_deletion_prompt(st)
 

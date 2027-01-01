@@ -921,6 +921,229 @@ class ExpectedSequence(Evaluator):
         return self.result(" · ".join([*observed, *unavailable]), blocked=bool(unavailable))
 
 
+def linked_text(raw):
+    """CSV parsing preserves numeric spellings, including zero-filled preambles."""
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if value.casefold() in COMBINATION_NULLS or DECIMAL_PATTERN.fullmatch(value):
+        return None
+    return value
+
+
+def linked_pairs(value):
+    if not isinstance(value, (tuple, list)) or not value:
+        raise ValueError("Add at least one linked pair.")
+    pairs = []
+    for row in value:
+        if not isinstance(row, (tuple, list)) or len(row) != 2 or not all(map(linked_text, row)):
+            raise ValueError("Select a text value from each column for every pair.")
+        pairs.append(tuple(item.strip() for item in row))
+    if len(set(pairs)) != len(pairs):
+        raise ValueError("Remove duplicate linked pairs.")
+    return tuple(pairs)
+
+
+@dataclass(frozen=True)
+class LinkedChange:
+    row: int
+    time: Decimal
+    value: str
+
+
+class LinkedPair(Evaluator):
+    label = "Linked elements’ pair"
+    parameters = (
+        TIME,
+        Parameter("left", "Column 1", "column", ""),
+        Parameter("right", "Column 2", "column", ""),
+        Parameter("pairs", "Linked values", "pairs", ()),
+        Parameter("direction", "Direction", "choice", "Either direction"),
+        Parameter("mode", "Delay mode", "choice", "Variable"),
+        Parameter("maximum", "Maximum delay (ms)", "optional_decimal", None),
+        Parameter("span", "Time span", "pairs", (), default_if_missing=True),
+        Parameter("duration", "Expected span (ms)", "optional_decimal", None),
+        Parameter("tolerance", "Span tolerance (± ms)", "optional_decimal", None),
+    )
+    directions = ("Column 1 leads", "Column 2 leads", "Either direction")
+    modes = ("Variable", "Consistent")
+
+    def __init__(self, criterion):
+        super().__init__(criterion)
+        opts = self.settings
+        if len(set(self.columns)) != 3:
+            raise ValueError("Choose two distinct text columns and a separate time column.")
+        if opts["direction"] not in self.directions or opts["mode"] not in self.modes:
+            raise ValueError("Choose a supported direction and delay mode.")
+        self.maximum = Decimal(opts["maximum"] or "0")
+        self.window = self.maximum / 1000
+        self.duration = decimal_value(opts["duration"])
+        self.tolerance = Decimal(opts["tolerance"] or "0")
+        if min(self.maximum, self.duration or 0, self.tolerance) < 0:
+            raise ValueError("Delay, span and tolerance must be nonnegative.")
+        self.pairs = set(opts["pairs"])
+        self.span = opts["span"]
+        if self.span:
+            if len(self.span) != 2 or not self.pairs.issuperset(self.span) or self.duration is None:
+                raise ValueError("Choose a start and end from the linked pairs and enter the expected span.")
+        elif self.duration is not None or opts["tolerance"] is not None:
+            raise ValueError("Choose start and end pairs for the time span.")
+        self.channels = opts["left"], opts["right"]
+        self.selected = [set(values) for values in zip(*self.pairs)]
+        self.initialized = False
+        self.previous = [None, None]
+        self.last_time = self.reference = None
+        self.pending = deque()
+        self.first_start = self.last_start = None
+        self.open_spans = 0
+        self.matches = self.spans = 0
+        self.delays = []
+        self.measured = [[], []]
+
+    @property
+    def expected(self):
+        opts = self.settings
+        labels = ", ".join(f"{a} ↔ {b}" for a, b in opts["pairs"])
+        summary = (f"{opts['left']} ↔ {opts['right']} on {opts['time']} · {labels} · "
+                   f"{opts['direction']} · {opts['mode']} · maximum {milliseconds(self.maximum)} ms")
+        if self.span:
+            start, end = (" ↔ ".join(pair) for pair in self.span)
+            summary += (f" · {start} to {end} in both columns "
+                        f"{milliseconds(self.duration)} ± {milliseconds(self.tolerance)} ms")
+        return summary
+
+    def consume(self, chunk):
+        time, left, right = self.columns
+        readings = zip(chunk.numeric(time), chunk.frame[left], chunk.frame[right])
+        for row, (stamp, a, b) in enumerate(readings, chunk.offset + 1):
+            if not self.initialized:
+                # Track the early channel up to the row that initializes the late one.
+                for side, raw in enumerate((a, b)):
+                    state = linked_text(raw)
+                    if state is not None:
+                        self.previous[side] = state
+                self.initialized = None not in self.previous
+                if self.initialized:
+                    self.last_time = stamp
+                continue
+            if stamp is None or (self.last_time is not None and stamp < self.last_time):
+                raw_time = chunk.frame[time].iat[row - chunk.offset - 1]
+                self.issue("Invalid or backward timestamp", **{"Data row": row, "Time (s)": display(raw_time)})
+                continue
+            self.last_time = stamp
+            for side, raw in enumerate((a, b)):
+                value = linked_text(raw)
+                if value == self.previous[side]:
+                    continue
+                self.previous[side] = value
+                if value in self.selected[side]:
+                    self.transition(side, LinkedChange(row, stamp, value))
+            # Discard changes once the opposite column can no longer match in time.
+            # Process this row first so a late partner still gives a measured delay.
+            while self.pending and stamp - self.pending[0][1].time > self.window:
+                self.unmatched(*self.pending.popleft())
+
+    def unmatched(self, side, event):
+        column = self.channels[side]
+        self.issue("Unmatched transition", Column=column,
+                   **{"Data row": event.row, "Time (s)": str(event.time), "State": event.value})
+
+    def transition(self, side, event):
+        # Keep source order even when several changes precede the other channel.
+        if self.pending and self.pending[0][0] != side:
+            _, earlier = self.pending.popleft()
+            if side == 1:
+                self.match(earlier, event)
+            else:
+                self.match(event, earlier)
+        else:
+            self.pending.append((side, event))
+
+    def match(self, left, right):
+        pair = left.value, right.value
+        delay = (right.time - left.time) * 1000
+        details = {"Pair": " ↔ ".join(pair), "Row 1": left.row, "Row 2": right.row,
+                   "Time 1 (s)": str(left.time), "Time 2 (s)": str(right.time),
+                   "Signed delay (ms)": milliseconds(delay)}
+        if pair not in self.pairs:
+            self.issue("Unexpected pair or order", **details)
+            return
+        self.matches += 1
+        self.record_range(self.delays, delay)
+        if self.reference is None:
+            self.reference = delay
+        direction = self.settings["direction"]
+        if (direction == "Column 1 leads" and delay < 0) or (direction == "Column 2 leads" and delay > 0):
+            self.issue("Wrong direction", **details)
+        if abs(delay) > self.maximum:
+            self.issue("Maximum delay exceeded", **details)
+        if self.settings["mode"] == "Consistent" and delay != self.reference:
+            self.issue("Delay or direction changed", **details, **{"Reference (ms)": milliseconds(self.reference)})
+        if self.span:
+            self.check_span(pair, (left, right))
+
+    @staticmethod
+    def record_range(bounds, value):
+        if bounds:
+            bounds[0] = min(bounds[0], value)
+            bounds[1] = max(bounds[1], value)
+        else:
+            bounds.extend([value, value])
+
+    def check_span(self, pair, events):
+        if pair == self.span[0]:
+            if not self.open_spans:
+                self.first_start = events
+            self.last_start = events
+            self.open_spans += 1
+        elif pair == self.span[1] and self.open_spans:
+            # Every open start shares this first end. With monotonic clocks the
+            # earliest and latest starts bound all spans, even across CSV chunks.
+            self.spans += self.open_spans
+            self.measure_span(self.first_start, events)
+            if self.open_spans > 1:
+                self.measure_span(self.last_start, events)
+            self.open_spans = 0
+
+    def measure_span(self, start, end):
+        for column, bounds, first, last in zip(self.channels, self.measured, start, end):
+            length = (last.time - first.time) * 1000
+            self.record_range(bounds, length)
+            if abs(length - self.duration) > self.tolerance:
+                self.issue("Span outside limits", Column=column,
+                           **{"Start state": first.value, "End state": last.value,
+                              "Start row": first.row, "End row": last.row, "Start (s)": str(first.time),
+                              "End (s)": str(last.time), "Span (ms)": milliseconds(length)})
+
+    def finish(self, rows):
+        if not self.initialized:
+            return self.result("Both columns need a valid text state.", blocked=True)
+        for side, event in self.pending:
+            self.unmatched(side, event)
+        if not self.matches and not self.violations:
+            self.issue("No selected transitions after initialization.")
+        if self.open_spans:
+            first, second = self.first_start
+            self.issue("Missing span end", **{"Open starts": self.open_spans, "Row 1": first.row,
+                                             "Row 2": second.row, "Time 1 (s)": str(first.time),
+                                             "Time 2 (s)": str(second.time)})
+        elif self.span and not self.spans:
+            self.issue("No span start observed.")
+
+        def measured(bounds):
+            lo, hi = map(milliseconds, bounds)
+            return f"{lo} ms" if lo == hi else f"{lo} to {hi} ms"
+
+        summary = f"{self.matches:,} matched transition" + ("" if self.matches == 1 else "s")
+        if self.delays:
+            summary += f" · Signed delay (2 − 1) {measured(self.delays)}"
+        if self.spans:
+            count = "1 span" if self.spans == 1 else f"{self.spans:,} spans"
+            summary += (f" · {count} · {self.settings['left']} {measured(self.measured[0])}"
+                        f" · {self.settings['right']} {measured(self.measured[1])}")
+        return self.result(summary)
+
+
 class UserDefined(Evaluator):
     label = "User-defined"
     parameters = (
@@ -950,7 +1173,7 @@ class UserDefined(Evaluator):
 RULES = {
     "sampling": SamplingInterval, "transitions": OrderedTransitions, "trigger_response": TriggerResponse,
     "range": NumericRange, "allowed": AllowedValues, "allowed_combinations": AllowedCombinations,
-    "expected_sequence": ExpectedSequence, "custom": UserDefined,
+    "expected_sequence": ExpectedSequence, "linked_pair": LinkedPair, "custom": UserDefined,
 }
 
 
@@ -983,6 +1206,8 @@ def _validate_criterion_fields(criterion: Criterion) -> Criterion:
         if parameter.kind == "boolean":
             if type(value) is not bool:
                 raise ValueError(f"{parameter.label} must be true or false.")
+        elif parameter.kind == "pairs":
+            value = () if parameter.key == "span" and value in ((), []) else linked_pairs(value)
         elif parameter.kind == "sequences":
             if not isinstance(value, (tuple, list)) or not value:
                 raise ValueError("Enter at least one expected sequence.")
@@ -1101,7 +1326,7 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
             missing = sorted(required.difference(header.columns))
             if missing:
                 results[i] = rule.result("Missing columns · " + ", ".join(missing), blocked=True)
-            elif isinstance(rule, TriggerResponse) and len(required) != 3:
+            elif isinstance(rule, (TriggerResponse, LinkedPair)) and len(required) != 3:
                 # The portable "% Time" selector can resolve to a selected signal column.
                 results[i] = rule.result("Choose two distinct channels and a separate time column.", blocked=True)
             else:
@@ -1310,7 +1535,35 @@ class StateSuggestions:
     limited: bool
 
 
-def channel_state_suggestions(dataset: Dataset, column: str) -> StateSuggestions | None:
+def _suggestion_frames(dataset, header, columns):
+    with INGEST_LOCK:
+        process = psutil.Process()
+        if process.memory_info().rss >= MAX_PROCESS_MB * 1024**2:
+            raise ValueError("Server memory budget is busy.")
+        with _verification_chunks(dataset, header, columns, 10_000) as chunks:
+            for frame in chunks:
+                check_cancelled()
+                if (int(frame.memory_usage(deep=True).sum()) > MAX_FRAME_MB * 1024**2
+                        or process.memory_info().rss >= MAX_PROCESS_MB * 1024**2):
+                    raise ValueError("Reading channel values exceeded the server memory budget.")
+                yield frame
+
+
+def linked_columns(dataset):
+    """Discover text columns in one pass, including text that appears late in a CSV."""
+    header = dataset.header or inspect_source(dataset.source)
+    pending = set(header.columns)
+    with closing(_suggestion_frames(dataset, header, list(header.columns))) as frames:
+        for frame in frames:
+            for column in tuple(pending):
+                if any(linked_text(raw) for raw in frame[column].unique()):
+                    pending.remove(column)
+            if not pending:
+                break
+    return tuple(column for column in header.columns if column not in pending)
+
+
+def channel_state_suggestions(dataset: Dataset, column: str, *, linked=False, search="") -> StateSuggestions | None:
     """Read source states even when the column or rows are outside the projection."""
     header = dataset.header or inspect_source(dataset.source)
     if column not in header.columns:
@@ -1318,35 +1571,27 @@ def channel_state_suggestions(dataset: Dataset, column: str) -> StateSuggestions
 
     states = {}
     has_text = limited = False
-    with INGEST_LOCK:
-        process = psutil.Process()
-        if process.memory_info().rss >= MAX_PROCESS_MB * 1024**2:
-            raise ValueError("Server memory budget is busy.")
-        with _verification_chunks(dataset, header, [column], 10_000) as chunks:
-            for frame in chunks:
-                check_cancelled()
-                if (int(frame.memory_usage(deep=True).sum()) > MAX_FRAME_MB * 1024**2
-                        or process.memory_info().rss >= MAX_PROCESS_MB * 1024**2):
-                    raise ValueError("Reading channel values exceeded the server memory budget.")
-                for raw in frame[column].unique():
-                    value = raw.strip()
-                    if not value:
-                        continue
-                    # Short labels keep the dropdown payload and session cache bounded.
-                    if len(value) > 256:
-                        has_text = has_text or decimal_value(value) is None
-                        limited = True
-                    else:
-                        normalized = value.casefold()
-                        if normalized in states:
-                            continue
-                        has_text = has_text or decimal_value(value) is None
-                        if len(states) < MAX_PREVIEW:
-                            states[normalized] = value
-                        else:
-                            limited = True
-                    if has_text and len(states) >= MAX_PREVIEW and limited:
-                        return StateSuggestions(tuple(states.values()), limited=True)
+    query = search.casefold()
+    payload = 0
+    with closing(_suggestion_frames(dataset, header, [column])) as frames:
+        for frame in frames:
+            for raw in frame[column].unique():
+                value = linked_text(raw) if linked else raw.strip()
+                if not value or (linked and query and query not in value.casefold()):
+                    continue
+                normalized = value if linked else value.casefold()
+                if normalized in states:
+                    continue
+                has_text = has_text or linked or decimal_value(value) is None
+                # Bound the session cache even for columns with long, unique states.
+                if (len(states) >= MAX_PREVIEW or (not linked and len(value) > 256)
+                        or (linked and payload + len(value) > 256 * 1024)):
+                    limited = True
+                else:
+                    states[normalized] = value
+                    payload += len(value)
+                if has_text and len(states) >= MAX_PREVIEW and limited:
+                    return StateSuggestions(tuple(states.values()), limited=True)
     return StateSuggestions(tuple(states.values()), limited) if has_text else None
 
 

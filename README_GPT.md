@@ -293,9 +293,52 @@ and confirmed **Delete selected criterion** changes save immediately in a named
 shared suite. Built-in and unnamed suites remain drafts until saved under a name.
 **Cancel** discards the open edit.
 Available templates cover sampling intervals, trigger and response checks,
-inclusive numeric ranges, allowed values, allowed combinations, expected
-sequences, and user-defined assertions. Existing Ordered transitions criteria,
+linked pairs, inclusive numeric ranges, allowed values, allowed combinations,
+expected sequences, and user-defined assertions. Existing Ordered transitions criteria,
 including the built-in power startup check, can still be edited and run.
+
+### Linked elements’ pair
+
+Use **Linked elements’ pair** to compare two columns that record related
+states. Select a time column in seconds and two different text columns. For
+example, in `synthetic_sales_data_real_header_2.csv`, choose `% Time`, `link_1`
+and `link_2`. Select `ON_1` opposite `ON_2`. Click **Add pair** to link more
+values, including values that share a name such as `OFF` in both columns.
+
+Opening this template scans the retained CSV for columns with text, including
+columns outside the current projection. Each dropdown lists distinct states in
+order of first appearance in the recording. For long lists, use the CSV search
+to narrow the suggestions. Matching trims spaces and preserves case. Blank
+fields, null markers and numeric readings (including `0` and `0.000`) are
+excluded from the state choices.
+
+Either column may start late. Each column initializes on its first valid text
+reading. Verification starts on the next row after both have initialized,
+using each column’s latest valid state as its baseline. Earlier changes and
+the initial time difference are ignored. From then on, a change into a selected state counts once, even
+if it lasts many rows. Leaving that state and returning counts again. Selected
+changes must correspond one to one in recorded order. Extra, missing and
+incorrectly paired changes fail the rule. At least one match is required.
+
+Choose which column leads or allow **Either direction**. A blank **Maximum
+delay (ms)** or a value of zero requires simultaneous transitions. A positive
+limit includes its endpoint. The signed delay is column 2's timestamp minus
+column 1's timestamp in milliseconds. A positive delay means column 1 led.
+**Variable** allows each delay within the direction and limit. **Consistent**
+requires the exact signed delay of the first match across every selected
+pair throughout the session.
+
+Turn on **Check time span between pairs** to select a start pair and an end
+pair. For each start, the first subsequent matching end closes the span.
+Each column must independently meet the expected duration in milliseconds.
+Blank tolerance requires an exact span. A tolerance of 2 ms around 270 ms
+accepts 268–272 ms in each column, inclusive.
+
+In the sample, the initial `OFF` readings arrive 70 ms apart. The six subsequent
+changes all have a 10 ms delay with column 1 leading. With a 10 ms maximum,
+the span from `ON_1` ↔ `ON_2` to `IN_WIN_1` ↔ `IN_WIN_1` is 270 ms in each
+column. The next `OUT_WIN` follows 170 ms later. The report shows matched
+transition counts, measured delays, spans and source rows for violations.
 
 ### Expected sequence
 
