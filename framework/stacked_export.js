@@ -48,7 +48,7 @@ function renderStacked({parentElement: root, data}) {
   let presets = data.presets.slice();
   let view = {selected: data.selected, mode: data.mode, exclusions: data.exclusions, active: data.active};
   let lastPresetId = view.active;
-  let source = data.source;
+  let picked = [];
   let page = 0;
   let events = [];
   let candidates = [];
@@ -179,7 +179,7 @@ function renderStacked({parentElement: root, data}) {
     ].filter(Boolean).join(". ");
   }
 
-  function rebuildEvents() {
+  function rebuildEvents(ids = picked.map(event => event.row[0])) {
     matches.clear();
     for (const [name, rule] of filters) {
       if (view.selected.includes(name)) {
@@ -201,8 +201,10 @@ function renderStacked({parentElement: root, data}) {
         event.delta = i ? stackedRoundedMilliseconds(event.row[time], events[i - 1].row[time]) : "-";
       });
     }
-    const index = events.findIndex(event => event.row[0] === source);
-    if (index < 0) source = null;
+    // Resolve only the two saved IDs when rebuilding the view, never scan all events on a click.
+    const indices = ids.map(id => events.findIndex(event => event.row[0] === id)).filter(i => i >= 0);
+    picked = indices.map(i => events[i]);
+    const index = indices.at(-1) ?? -1;
     page = index < 0 ? 0 : Math.floor(index / pageSize);
   }
 
@@ -241,7 +243,8 @@ function renderStacked({parentElement: root, data}) {
   }
 
   function downloadCopy() {
-    const saved = {...data, ...view, source, presets, filters: [...filters]};
+    const saved = {...data, ...view, source: picked.at(-1)?.row[0] ?? null,
+      firstSource: picked.length === 2 ? picked[0].row[0] : null, presets, filters: [...filters]};
     const copy = document.documentElement.cloneNode(true);
     const savedRoot = copy.querySelector('[data-renderer="renderStacked"]');
     // Rebuild all interactive controls when the copy opens. Keep one payload and the original report details.
@@ -407,6 +410,8 @@ function renderStacked({parentElement: root, data}) {
       button(strip, "Clear all filters", () => {filters.clear(); updateFilters();});
     }
 
+    const measurement = node(tableArea, "p", null, "stacked-measurement");
+    measurement.setAttribute("role", "status");
     const scroll = node(tableArea, "div", null, "stacked-scroll");
     scroll.tabIndex = 0;
     scroll.setAttribute("role", "region");
@@ -428,48 +433,67 @@ function renderStacked({parentElement: root, data}) {
     });
     const body = node(table, "tbody");
     const details = node(tableArea, "details", null, "stacked-source-details");
-    node(details, "summary", "Selected source row");
+    const summary = node(details, "summary");
     const values = node(details, "dl");
-    let selectedRow;
+    const visible = new Map();
     let focusRow;
 
-    function showSource(row) {
+    function showSelection() {
+      if (picked.length === 2) {
+        // Sort a copy so the preview and saved selection keep their click order.
+        const pair = picked.slice().sort((a, b) => a.row[time] - b.row[time]);
+        const [first, second] = pair.map(event => event.row[time]);
+        const gap = stackedRoundedMilliseconds(second, first);
+        let duration = gap + " ms";
+        if (second > first + 1) {
+          let units = gap / 1000 + " s";
+          if (second > first + 60) {
+            const minutes = Math.floor(gap / 60000);
+            const remainder = gap % 60000;
+            units += ", " + minutes + " min " + remainder / 1000 + " s";
+          }
+          duration += " (" + units + ")";
+        }
+        const readings = pair.map(event => Number(event.elapsed) + " s");
+        measurement.textContent = "Δt = " + duration + " · " + readings.join(" → ");
+      } else {
+        measurement.textContent = "Select a row, then Ctrl + click (⌘ + click on Mac) another row to measure Δt.";
+      }
       values.replaceChildren();
-      details.hidden = !row;
-      if (!row) return;
+      details.hidden = !picked.length;
+      if (!picked.length) return;
+      summary.textContent = picked.length === 2 ? "Selected source rows" : "Selected source row";
+      values.classList.toggle("stacked-pair", picked.length === 2);
       const anchor = view.selected[0];
       for (const name of [timeColumn, anchor, ...columns.filter(c => c !== timeColumn && c !== anchor)]) {
         node(values, "dt", name);
-        node(values, "dd", row[offsets.get(name)]);
+        for (const event of picked) node(values, "dd", event.row[offsets.get(name)]);
       }
     }
 
     const excluded = new Set(view.exclusions);
-    let current = null;
     for (const event of events.slice(page * pageSize, (page + 1) * pageSize)) {
       const tr = node(body, "tr");
       tr.tabIndex = -1;
-      const isSelected = event.row[0] === source;
-      tr.setAttribute("aria-selected", String(isSelected));
-      if (isSelected) {
-        selectedRow = tr;
-        current = event.row;
-      }
-      tr.onclick = () => {
-        selectedRow?.setAttribute("aria-selected", "false");
-        tr.setAttribute("aria-selected", "true");
+      visible.set(event, tr);
+      tr.setAttribute("aria-selected", String(picked.includes(event)));
+      function selectRow(click) {
         focusRow.tabIndex = -1;
         tr.tabIndex = 0;
         focusRow = tr;
-        selectedRow = tr;
-        source = event.row[0];
-        showSource(event.row);
+        const prior = picked;
+        picked = stackedSelection(prior, event, click);
+        for (const item of new Set([...prior, ...picked])) {
+          visible.get(item)?.setAttribute("aria-selected", String(picked.includes(item)));
+        }
+        showSelection();
         details.open = true;
-      };
+      }
+      tr.onclick = selectRow;
       tr.onkeydown = event => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          tr.click();
+          selectRow(event);
         } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
           const next = event.key === "ArrowUp" ? tr.previousElementSibling : tr.nextElementSibling;
           if (!next) return;
@@ -494,9 +518,10 @@ function renderStacked({parentElement: root, data}) {
       details.hidden = true;
       return;
     }
+    const selectedRow = visible.get(picked.at(-1));
     focusRow = selectedRow ?? body.firstElementChild;
     focusRow.tabIndex = 0;
-    showSource(current);
+    showSelection();
     if (restoreSelection && selectedRow) {
       // Align below the sticky header. The browser clamps scrolling at the page end.
       scroll.scrollTop = selectedRow.getBoundingClientRect().top - head.getBoundingClientRect().bottom;
@@ -704,6 +729,6 @@ function renderStacked({parentElement: root, data}) {
     view.active = null;
   }
   renderToolbar();
-  rebuildEvents();
-  renderTable();
+  rebuildEvents([data.firstSource, data.source].filter(id => id != null));
+  renderTable({restoreSelection: true});
 }

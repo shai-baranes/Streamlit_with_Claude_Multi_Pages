@@ -86,6 +86,9 @@ def checklist_component():
     return JsCode(Path(__file__).with_suffix(".js").read_text(encoding="utf8"))
 
 
+SELECTION_JS = Path(__file__).with_name("stacked_selection.js").read_text(encoding="utf8")
+
+
 GRID_RETURN = JsCode("""
 function({streamlitRerunEventTriggerName, eventData}) {
     const api = eventData.api;
@@ -96,6 +99,16 @@ function({streamlitRerunEventTriggerName, eventData}) {
         return {event_data: {streamlitRerunEventTriggerName, finished: eventData.finished},
                 columns_state: api.getColumnState().map(({colId, hide, pinned}) => ({colId, hide, pinned}))};
     }
-    return {selected_rows: api.getSelectedRows().map(row => ({_source_row: row._source_row}))};
+    // AgGrid collects the payload before should_grid_return filters modifier key presses.
+    if (streamlitRerunEventTriggerName === "cellKeyDown" && eventData.event.key !== " ") return {};
+    """ + SELECTION_JS + """
+    const context = api.getGridOption("context");
+    const ids = stackedSelection(context.stackedSelection, eventData.data._source_row, eventData.event);
+    context.stackedSelection = ids;
+    for (const node of api.getSelectedNodes()) {
+        if (!ids.includes(node.id)) node.setSelected(false);
+    }
+    for (const id of ids) api.getRowNode(id)?.setSelected(true);
+    return {selected_sources: ids};
 }
 """)

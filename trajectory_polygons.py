@@ -1,6 +1,7 @@
 """Areas for the 2D flight map. Edit this file on the server and restart Streamlit.
 
-Use (longitude, latitude) in degrees and repeat the first pair to close the area.
+Use (longitude, latitude) and repeat the first pair to close the area.
+Set geo_cord_units to "rad" for radians. All other values and omitted units use degrees.
 The name and visible_by_default fields are optional. Reports embed all areas.
 """
 
@@ -8,6 +9,7 @@ POLYGONS = [
     {
         "name": "South zone",
         "visible_by_default": False,
+        "geo_cord_units": "deg",
         "points": [
             (34.891, 32.361),
             (34.902, 32.392),
@@ -34,6 +36,7 @@ POLYGONS = [
     {
         "name": "North zone",
         "visible_by_default": False,
+        "geo_cord_units": "deg",
         "points": [
             (35.366, 32.913),
             (35.377, 32.948),

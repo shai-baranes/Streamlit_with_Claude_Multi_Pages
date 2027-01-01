@@ -123,6 +123,10 @@ body:has([data-renderer="renderStacked"]) > h1 {
 }
 .stacked-source-details dd {margin: 0}
 .stacked-source-details dt {color: var(--stacked-muted)}
+.stacked-source-details dl.stacked-pair {
+  grid-template-columns: minmax(5rem, 1fr) repeat(2, minmax(0, 2fr));
+}
+.stacked-measurement {margin: .5rem 0; font-size: .9rem; font-weight: 600}
 
 .stacked-editor {
   width: min(47rem, calc(100% - 1.25rem));

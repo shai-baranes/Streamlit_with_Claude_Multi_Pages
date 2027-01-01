@@ -18,6 +18,7 @@ from utils import REPORT_TIME_COLUMN, inject_css, require_data, sidebar_filters,
 from st_aggrid import GridOptionsBuilder, DataReturnMode, JsCode
 # Bound grid transport while retaining the selected source-row preview.
 from framework.grid import AgGrid, grid_page_key
+from framework.config import MAX_PREVIEW
 
 
 st.set_page_config(page_title="Stacked Values", page_icon="📚", layout="wide")
@@ -60,6 +61,7 @@ def init_state() -> None:
         "selected_columns_ordered": [],
         "view_mode": "Stacked by Left",
         "selected_source_row": None,
+        "first_source_row": None,
         "aggrid_mount_id": 0,
         "pending_restore_scroll": False,
         "column_filters": {},
@@ -133,7 +135,23 @@ def clear_filters():
     mark_grid_for_remount_and_restore()
 
 
+def selected_sources() -> list[str]:
+    # The latest pick also determines where the grid opens after a mode change.
+    return [row for row in (st.session_state["first_source_row"], st.session_state["selected_source_row"])
+            if row is not None]
+
+
+def set_selection(rows: list[str]) -> None:
+    st.session_state["first_source_row"] = rows[0] if len(rows) == 2 else None
+    st.session_state["selected_source_row"] = rows[-1] if rows else None
+
+
 def on_grid_update(response) -> None:
+    # Consume clicks only in the callback. AgGrid can replay old return data on reruns.
+    rows = response.get("selected_sources")
+    if rows is not None:
+        set_selection(rows)
+        return
     request = response.get("checklist")
     if request and request.get("column") in st.session_state["selected_columns_ordered"]:
         if "rule" in request:
@@ -237,82 +255,44 @@ def build_view_cached(
     return out.reset_index(drop=True), change_bits, reply
 
 
-@st.cache_data(show_spinner=False)
-def build_selected_row_preview_cached(
-    df_filtered: pd.DataFrame,
-    selected_source_row: str | None,
-    time_col: str,
-    anchor_col: str,
-) -> pd.DataFrame | None:
-    if selected_source_row is None:
-        return None
-
-    source_idx = int(selected_source_row)
-    if source_idx not in df_filtered.index:
-        return None
-
-    preferred_cols = [col for col in [time_col, anchor_col] if col in df_filtered.columns]
-    remaining_cols = [c for c in df_filtered.columns if c not in preferred_cols]
-    preview_cols = preferred_cols + remaining_cols
-
-    return df_filtered.loc[[source_idx], preview_cols].copy()
+def measurement_seconds(milliseconds: float) -> str:
+    return f"{milliseconds / 1000:.3f}".rstrip("0").rstrip(".") + " s"
 
 
-def extract_selected_row(grid_response: dict) -> dict | None:
-    selected_rows = grid_response.get("selected_rows")
+def show_measurement(rows: list[str], seconds: pd.Series, origin: float) -> None:
+    if len(rows) < 2:
+        st.caption("Select a row, then Ctrl + click (⌘ + click on Mac) another row to measure Δt.")
+        return
+    # Order only the measurement. The source preview follows click order.
+    first, second = sorted(float(seconds.at[int(row)]) for row in rows)
+    gap = rounded_milliseconds(second, first)
+    # Apply thresholds before rounding, then use the same millisecond count for all units.
+    duration = f"{gap:.0f} ms"
+    if second > first + 1:
+        units = measurement_seconds(gap)
+        if second > first + 60:
+            minutes, remainder = divmod(int(gap), 60_000)
+            units += f", {minutes} min {measurement_seconds(remainder)}"
+        duration += f" ({units})"
+    start, end = (measurement_seconds(rounded_milliseconds(t, origin)) for t in (first, second))
+    st.markdown(f"**Δt = {duration}** · {start} → {end}")
 
-    if selected_rows is None:
-        return None
 
-    if isinstance(selected_rows, pd.DataFrame):
-        if selected_rows.empty:
-            return None
-        return selected_rows.iloc[0].to_dict()
-
-    if isinstance(selected_rows, list):
-        return selected_rows[0] if selected_rows else None
-
-    return None
-
-
-def build_restore_and_scroll_js(selected_source_row: str | None) -> JsCode | None:
-    if selected_source_row is None:
-        return None
-
-    return JsCode(
-        f"""
-        function(params) {{
-            const targetSourceRow = "{selected_source_row}";
-
-            function restoreSelectionAndScroll() {{
-                let matchedNode = null;
-
-                params.api.forEachNode(function(node) {{
-                    if (
-                        node &&
-                        node.data &&
-                        String(node.data._source_row) === String(targetSourceRow)
-                    ) {{
-                        matchedNode = node;
-                    }}
-                }});
-
-                if (matchedNode) {{
-                    matchedNode.setSelected(true, true);
-                    params.api.ensureIndexVisible(matchedNode.rowIndex, "top");
-                }}
-            }}
-
-            setTimeout(restoreSelectionAndScroll, 120);
-            setTimeout(restoreSelectionAndScroll, 300);
-        }}
-        """
-    )
+def show_source_rows(rows: list[str], anchor_col: str) -> None:
+    if not rows:
+        return
+    preferred = [time_col, anchor_col]
+    columns = preferred + [c for c in df_filtered if c not in preferred]
+    preview = df_filtered.loc[[int(row) for row in rows], columns]
+    st.markdown("**Selected source rows**" if len(rows) == 2 else "**Selected source row**")
+    # A deployment can limit each preview to just one row.
+    for start in range(0, len(rows), MAX_PREVIEW):
+        st.dataframe(preview.iloc[start:start + MAX_PREVIEW], width="stretch")
 
 
 def configure_grid(
     view_df: pd.DataFrame,
-    restore_scroll_js: JsCode | None,
+    restore_scroll: bool,
     highlight_columns: tuple[str, ...],
     checklists: list[str],
     filters: dict,
@@ -358,14 +338,24 @@ def configure_grid(
             }}
         """)})
 
-    gb.configure_selection(
-        selection_mode="single",
-        use_checkbox=True,
-    )
-
+    # A third Ctrl/Command click starts over, so only the click handler changes the pair.
     grid_options = {
-        "suppressRowClickSelection": False,
-        "rowDeselection": True,
+        "rowSelection": {"mode": "multiRow", "checkboxes": False, "headerCheckbox": False,
+                         "enableClickSelection": False},
+        "context": {"stackedSelection": selected_sources(), "restoreScroll": restore_scroll},
+        "onFirstDataRendered": JsCode("""
+            function(params) {
+                const ids = params.context.stackedSelection;
+                for (const id of ids) params.api.getRowNode(id)?.setSelected(true);
+                const target = params.api.getRowNode(ids.at(-1));
+                if (target && params.context.restoreScroll) params.api.ensureIndexVisible(target.rowIndex, "top");
+            }
+        """),
+        "onRowDataUpdated": JsCode("""
+            function(params) {
+                for (const id of params.context.stackedSelection) params.api.getRowNode(id)?.setSelected(true);
+            }
+        """),
         "ensureDomOrder": True,
         "maintainColumnOrder": True,
         "suppressDragLeaveHidesColumns": True,
@@ -376,9 +366,7 @@ def configure_grid(
     # Apply the mask on the server before paging. AG Grid only presents the filter controls.
     grid_options["components"] = {"stackedChecklist": checklist_component()}
     if reply:
-        grid_options["context"] = {"stackedChoices": reply}
-    if restore_scroll_js is not None:
-        grid_options["onFirstDataRendered"] = restore_scroll_js
+        grid_options["context"]["stackedChoices"] = reply
 
     gb.configure_grid_options(**grid_options)
     return gb.build()
@@ -486,6 +474,7 @@ def render_stacked_table() -> None:
                if name in selected_columns}
     st.session_state["column_filters"] = filters
     if not selected_columns:
+        set_selection([])
         st.info("No column selected. Table is intentionally empty.")
         return
 
@@ -508,6 +497,7 @@ def render_stacked_table() -> None:
     if invalid_count:
         st.warning(f"Skipped {invalid_count:,} rows with missing or invalid % Time readings.")
     if not seconds.notna().any():
+        set_selection([])
         st.info("The event table needs at least one numeric % Time reading in the current view.")
         return
 
@@ -520,23 +510,22 @@ def render_stacked_table() -> None:
 
     compare_cols = tuple(col for col in selected_columns if col not in exclusion_cols) or (anchor_col,)
     request = st.session_state.pop("choice_request", None)
+    origin = get_time_origin()
     view_df, change_bits, reply = build_view_cached(
         df=df_filtered,
         selected_columns=tuple(selected_columns),
         view_mode=view_mode,
         compare_cols=compare_cols if view_mode == "Stacked by All" else (),
         seconds=ordered_seconds,
-        origin=get_time_origin(),
+        origin=origin,
         filters=filters,
         request=request if request and request["column"] in checklists else None,
     )
 
-    if (
-        st.session_state["selected_source_row"] is not None
-        and "_source_row" in view_df.columns
-        and not view_df["_source_row"].eq(st.session_state["selected_source_row"]).any()
-    ):
-        st.session_state["selected_source_row"] = None
+    # Validate against all matching events before paging, including an off-page partner.
+    rows = [row for row in selected_sources() if view_df["_source_row"].eq(row).any()]
+    set_selection(rows)
+    if not rows:
         st.session_state["pending_restore_scroll"] = False
 
     caption_parts = [
@@ -556,18 +545,13 @@ def render_stacked_table() -> None:
         if view_df.empty:
             st.info("No rows match the column filters. Adjust a header filter or clear all filters.")
 
-    restore_scroll_js = None
-    if st.session_state["pending_restore_scroll"]:
-        restore_scroll_js = build_restore_and_scroll_js(
-            st.session_state["selected_source_row"]
-        )
-
+    show_measurement(rows, seconds, origin)
     grid_options = configure_grid(
         view_df=view_df,
         checklists=checklists,
         filters=filters,
         reply=reply,
-        restore_scroll_js=restore_scroll_js,
+        restore_scroll=st.session_state["pending_restore_scroll"],
         highlight_columns=compare_cols if change_bits is not None else (),
     )
 
@@ -587,7 +571,7 @@ def render_stacked_table() -> None:
             row: bits.tobytes().hex() for row, bits in zip(page_df["_source_row"], page_bits, strict=True)
         }}
 
-    grid_response = AgGrid(
+    AgGrid(
         view_df,
         page_context=page_context,
         selected_source_row=st.session_state.get("selected_source_row"),
@@ -595,9 +579,10 @@ def render_stacked_table() -> None:
         gridOptions=grid_options,
         data_return_mode=DataReturnMode.CUSTOM,
         custom_jscode_for_grid_return=GRID_RETURN,
-        update_on=["selectionChanged", "columnMoved", "filterModified"],
+        update_on=["rowClicked", "cellKeyDown", "columnMoved", "filterModified"],
         should_grid_return=JsCode("""
             function({streamlitRerunEventTriggerName, eventData}) {
+                if (streamlitRerunEventTriggerName === "cellKeyDown") return eventData.event.key === " ";
                 return streamlitRerunEventTriggerName !== "columnMoved" ||
                     (eventData.finished && eventData.source === "uiColumnMoved");
             }
@@ -620,20 +605,7 @@ def render_stacked_table() -> None:
 
     st.session_state["pending_restore_scroll"] = False
 
-    selected_row = extract_selected_row(grid_response)
-    if selected_row is not None and "_source_row" in selected_row:
-        st.session_state["selected_source_row"] = str(selected_row["_source_row"])
-
-    selected_full_row = build_selected_row_preview_cached(
-        df_filtered=df_filtered,
-        selected_source_row=st.session_state["selected_source_row"],
-        time_col=time_col,
-        anchor_col=anchor_col,
-    )
-
-    if selected_full_row is not None:
-        st.markdown("**Selected source row**")
-        st.dataframe(selected_full_row, width="stretch")
+    show_source_rows(rows, anchor_col)
 
     with st.container(horizontal=True):
         prepare_csv = st.button(

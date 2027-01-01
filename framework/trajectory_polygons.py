@@ -12,7 +12,7 @@ from framework.trajectory_map import unwrap_longitudes
 _COLORS = ("#006D82", "#B45309", "#7545B8", "#007F9E", "#A12D83", "#70553A")
 
 
-def _ring(points, route_center):
+def _ring(points, route_center, *, radians):
     if not isinstance(points, (list, tuple)) or len(points) < 4:
         raise ValueError("Include three vertices and repeat the first pair at the end.")
     for point in points:
@@ -20,11 +20,18 @@ def _ring(points, route_center):
             raise ValueError("Each point must be a (longitude, latitude) tuple.")
         lon, lat = point
         if any(isinstance(value, bool) or not isinstance(value, Real) for value in point):
-            raise ValueError("Use numeric coordinates in degrees.")
-        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+            raise ValueError("Use numeric coordinates.")
+        if radians:
+            if not (-math.pi <= lon <= math.pi and -math.pi / 2 <= lat <= math.pi / 2):
+                raise ValueError("Use longitudes from −π to π and latitudes from −π/2 to π/2.")
+        elif not (-180 <= lon <= 180 and -90 <= lat <= 90):
             raise ValueError("Use longitudes from −180 to 180 and latitudes from −90 to 90.")
     if points[0] != points[-1]:
         raise ValueError("Repeat the first coordinate pair at the end.")
+
+    # Route alignment and both map renderers use degrees.
+    if radians:
+        points = [(math.degrees(lon), math.degrees(lat)) for lon, lat in points]
 
     # Unwrap before measuring the area so a date line crossing stays local.
     longitudes = unwrap_longitudes([lon for lon, _ in points])
@@ -67,10 +74,12 @@ def load_polygons(unwrapped_longitudes):
             visible = entry.get("visible_by_default", False)
             if not isinstance(visible, bool):
                 raise ValueError("Set visible_by_default to True or False.")
+            units = entry.get("geo_cord_units")
+            radians = isinstance(units, str) and units == "rad"
             polygons.append({
                 "name": (name or "").strip() or label,
                 "color": _COLORS[index % len(_COLORS)],
-                "points": _ring(entry.get("points"), route_center),
+                "points": _ring(entry.get("points"), route_center, radians=radians),
                 "visible": visible,
             })
         except ValueError as error:

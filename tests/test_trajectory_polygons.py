@@ -1,5 +1,6 @@
 """Server-defined polygon examples, validation and date line placement."""
 
+import math
 from pathlib import Path
 
 from matplotlib.path import Path as MapPath
@@ -35,6 +36,32 @@ def test_examples_cross_separate_parts_of_displayed_sample():
     assert not (sections[0] & sections[1]).any()
 
 
+@pytest.mark.parametrize("units", ["deg", "RAD", "radians", "", None, ["rad"]])
+def test_only_rad_selects_radians(monkeypatch, units):
+    points = [(0, 0), (1, 0), (1, 1), (0, 0)]
+    monkeypatch.setattr(trajectory_polygons, "POLYGONS", [
+        {"points": points},
+        {"points": points, "geo_cord_units": units},
+    ])
+    polygons, warnings = load_polygons([0])
+    assert not warnings
+    assert polygons[0]["points"] == polygons[1]["points"] == points
+
+
+def test_mixed_units_across_date_line(monkeypatch):
+    points = [(179, 10), (-179, 10), (-179, 12), (179, 10)]
+    radians = [(math.radians(lon), math.radians(lat)) for lon, lat in points]
+    monkeypatch.setattr(trajectory_polygons, "POLYGONS", [
+        {"points": points, "geo_cord_units": "deg"},
+        {"points": radians, "geo_cord_units": "rad"},
+    ])
+    polygons, warnings = load_polygons([178, 182])
+    assert not warnings
+    for actual, expected in zip(polygons[1]["points"], polygons[0]["points"], strict=True):
+        assert actual == pytest.approx(expected)
+    assert radians[1][0] == math.radians(-179)
+
+
 def test_per_route_visibility_names_and_date_line(monkeypatch):
     points = [(179, 10), (-179, 10), (-179, 12), (179, 10)]
     monkeypatch.setattr(trajectory_polygons, "POLYGONS", [
@@ -59,6 +86,8 @@ def test_per_route_visibility_names_and_date_line(monkeypatch):
     {"points": [(0, 0), (1, 1), (2, 2), (0, 0)]},
     {"points": TRIANGLE, "visible_by_default": "False"},
     {"points": TRIANGLE, "name": 4},
+    {"geo_cord_units": "rad", "points": [(0, 0), (3.15, 0), (1, 1), (0, 0)]},
+    {"geo_cord_units": "rad", "points": [(0, 0), (1, -1.58), (1, 1), (0, 0)]},
     *[{"points": [TRIANGLE[0], pair, *TRIANGLE[1:]]} for pair in (
         (False, 12), ("1", 2), (181, 32), (30, -91), (float("nan"), 32),
         (10, float("inf")), (0,), (1, 2, 3),

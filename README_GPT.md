@@ -159,12 +159,13 @@ change which crossings appear. Hiding an area also hides its crossing marks.
 To add an area, edit `trajectory_polygons.py` beside `run_server.py` on the
 server. Add a dictionary to `POLYGONS`, save the file and restart Streamlit.
 The file runs with the server's Python permissions. Use **longitude first**,
-then latitude, in degrees. Repeat the first pair at the end to close the shape.
+then latitude. Repeat the first pair at the end to close the shape.
 
 ```python
 {
     "name": "Training area",
     "visible_by_default": True,
+    "geo_cord_units": "deg",
     "points": [
         (34.96, 32.31),
         (35.10, 32.31),
@@ -174,8 +175,14 @@ then latitude, in degrees. Repeat the first pair at the end to close the shape.
 },
 ```
 
-Use at least three distinct vertices, with longitude from −180 to 180 and
-latitude from −90 to 90. The page warns about invalid entries and skips them.
+Set `geo_cord_units` for each polygon. Only `"rad"` selects radians. The default
+is degrees (`"deg"`), including when the setting is missing or unrecognized.
+For example, `(1.5707963267948966, 0.5235987755982988)` in radians places a
+vertex at 90° east and 30° north.
+
+Use at least three distinct vertices. Longitude and latitude must fall within
+±180° and ±90° in degrees, or ±π and ±π/2 in radians, respectively.
+The page warns about invalid entries and skips them.
 Unnamed areas receive labels such as `Polygon 2`. Colors follow file order.
 Omitting `visible_by_default` starts the polygon hidden.
 
@@ -895,6 +902,29 @@ transitions to ON separated by an OFF reading both appear when you select ON.
 The first matching event shows a dash in **Dt [ms]**. Later events measure the
 gap from the preceding match, even across grid pages. Cell highlights still
 identify the original changes.
+
+### Measure the time between two events
+
+In **Stacked Values**, click one event, then hold **Ctrl** on Windows or
+**⌘** on macOS and click a second event. You can change **Grid page** between
+clicks. **Δt** above the table shows the absolute gap in milliseconds, with
+the earlier time first in either click order (1.2 s → 1.8 s). For gaps
+greater than one second, both views also show seconds. Above 60 seconds,
+they add minutes and seconds. The readout drops trailing fractional zeros,
+as in **Δt = 75400 ms (75.4 s, 1 min 15.4 s)**.
+The table subtracts the original timestamps before rounding. Two events with
+the same timestamp give **0 ms**. Compare both original records in click
+order under **Selected source rows**.
+
+Ctrl/⌘ + click either selected row to remove it. The other row stays selected
+and you can Ctrl/⌘ + click a new partner. With two rows selected, clicking
+a third row with or without Ctrl/⌘ starts a new measurement there. A plain
+click always selects just that row. Ctrl/⌘ + click the last selected row
+to clear it. Filters and stacking changes keep only matching selections.
+
+The same controls work offline. **Export page as HTML** and **Download updated
+HTML** save the current selection. Open the file to see the measurement or
+choose a new pair.
 
 On both Stacked Values pages, **Prepare CSV export** includes all matching rows
 across every **Grid page** in the applied **Seconds elapsed interval**. The CSV
@@ -1645,7 +1675,7 @@ row preview are omitted. For a shorter image to use on a slide, narrow the
 filters before exporting. The image opens offline.
 
 The downloaded HTML opens with the current ordered columns, stacking mode,
-exclusions, and selected source row. Use **Preset** to switch saved views.
+exclusions, and selected source rows. Use **Preset** to switch saved views.
 Open **Configure** to search for columns, reorder them, or change the stacking
 mode. The first displayed column is the anchor. **Apply** updates the table
 and **Cancel** discards edits. Open **Manage presets** inside the editor to

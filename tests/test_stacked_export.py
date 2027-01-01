@@ -43,6 +43,8 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch, tmp_path, ope
         next(w for w in app.multiselect if w.label == "Select columns to display").set_value([field]).run()
         assert not app.download_button
         assert len(documents) == (0 if label == "alpha" else 1)
+        next(w for w in app.selectbox if w.label == "View mode").select("Full").run()
+        app.session_state[f"legacy:{PAGE.stem}:first_source_row"] = "0"
         app.session_state[f"legacy:{PAGE.stem}:selected_source_row"] = "1"
         def export():
             next(w for w in app.button if w.label == "Export page as HTML").click().run()
@@ -74,6 +76,7 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch, tmp_path, ope
         payload = json.loads(re.search(r'<script type="application/json">(.*?)</script>', html)[1])
         assert payload["svgLimitBytes"] == 32 * 1024**2
         assert payload["selected"] == [field] and payload["source"] == "1"
+        assert payload["firstSource"] == "0"
         assert payload["timeColumn"] == "% Time" and payload["origin"] == 0.5
         # The CSV loader adds Seconds elapsed before the export's raw time value.
         assert payload["rows"][0] == ["0", "1.5", label, 3, 1.0, 1.5]
@@ -122,7 +125,7 @@ def test_stacked_by_all_highlights_only_event_signals_on_each_page(monkeypatch):
     assert options["context"]["stackedChanges"] == {"4": "03", "5": "08"}
 
     next(w for w in app.selectbox if w.label == "View mode").set_value("Full").run()
-    assert "context" not in grids[-1][1]
+    assert "stackedChanges" not in grids[-1][1].get("context", {})
     assert not app.exception
 
 
@@ -144,7 +147,7 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
 
     def capture_grid(frame, **kwargs):
         grids.append((frame.copy(), kwargs["gridOptions"]))
-        return {"data": frame, "selected_rows": [{"_source_row": frame.iloc[0]["_source_row"]}]}
+        return {"data": frame}
 
     monkeypatch.setattr(data, "inspect_report_time_origin", unexpected_scan)
     monkeypatch.setattr(grid, "original_aggrid", capture_grid)
@@ -155,6 +158,7 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
     app.run()
     picker = next(w for w in app.multiselect if w.label == "Select columns to display")
     assert picker.options == ["Seconds", "Power"]
+    app.session_state[f"legacy:{PAGE.stem}:selected_source_row"] = str(dataset.frame.index[1])
     picker.set_value(["Power"]).run()
     assert not app.exception
     frame, options = grids[-1]
@@ -176,6 +180,88 @@ def test_elapsed_origin_and_delta_across_stacking_and_pages(tmp_path, monkeypatc
     next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
     assert grids[-1][0]["Dt [ms]"].tolist() == ["0", "20"]
     assert not app.exception
+
+
+@pytest.mark.parametrize(("end", "duration"), [
+    (1.0999, "1000 ms"),
+    (1.1, "1000 ms"),
+    (1.1001, "1000 ms (1 s)"),
+    (1.105, "1005 ms (1.005 s)"),
+    (1.334, "1234 ms (1.234 s)"),
+    (60.0999, "60000 ms (60 s)"),
+    (60.1, "60000 ms (60 s)"),
+    (60.1001, "60000 ms (60 s, 1 min 0 s)"),
+    (61.3, "61200 ms (61.2 s, 1 min 1.2 s)"),
+    (75.532, "75432 ms (75.432 s, 1 min 15.432 s)"),
+    (120.0999, "120000 ms (120 s, 2 min 0 s)"),
+])
+def test_pair_duration_thresholds(end, duration, monkeypatch):
+    monkeypatch.setattr(grid, "original_aggrid", lambda frame, **kwargs: {})
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["df_full"] = pd.DataFrame({"% Time": [.1, end], "Power": [0, 1]})
+    app.run()
+    app.session_state[f"legacy:{PAGE.stem}:first_source_row"] = "1"
+    app.session_state[f"legacy:{PAGE.stem}:selected_source_row"] = "0"
+    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(["Power"]).run()
+    assert not app.exception
+    assert any(f"**Δt = {duration}** ·" in w.value for w in app.markdown)
+
+
+def test_pair_precision_click_order_paging_and_filtering(monkeypatch):
+    def capture_grid(frame, **kwargs):
+        def pick(rows):
+            kwargs["callback"]({"selected_sources": rows})
+
+        st.button("Pick pair", on_click=pick, args=(["3", "1"],))
+        st.button("Pick tie", on_click=pick, args=(["2", "1"],))
+        st.button("Clear pair", on_click=pick, args=([],))
+        return {"data": frame}
+
+    monkeypatch.setattr(grid, "original_aggrid", capture_grid)
+    monkeypatch.setattr(grid, "MAX_PREVIEW", 2)
+    app = AppTest.from_file(str(PAGE))
+    app.session_state["df_full"] = pd.DataFrame({
+        "% Time": [0., .0101, .0101, .0107], "Power": [0, 1, 2, 3], "Extra": [4, 5, 6, 7],
+    })
+    app.run()
+    next(w for w in app.multiselect if w.label == "Select columns to display").set_value(["Power"]).run()
+
+    def click(label):
+        next(w for w in app.button if w.label == label).click().run()
+        assert not app.exception
+
+    click("Pick tie")
+    assert any("Δt = 0 ms" in w.value for w in app.markdown)
+    click("Pick pair")
+    next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
+    assert any("Δt = 1 ms** · 0.01 s → 0.011 s" in w.value for w in app.markdown)
+    assert app.dataframe[0].value["Extra"].tolist() == [7, 5]
+    app.session_state[f"legacy:{PAGE.stem}:column_filters"] = {"Power": {"all": False, "values": [3]}}
+    app.run()
+    assert app.dataframe[0].value["Extra"].tolist() == [7]
+    assert not any("Δt =" in w.value for w in app.markdown)
+    click("Clear pair")
+    assert not app.dataframe
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="JavaScript runtime unavailable")
+def test_stacked_selection_in_both_renderers():
+    script = (PAGE.parents[1] / "framework" / "stacked_selection.js").read_text(encoding="utf8") + """
+    const equal = require("node:assert/strict").deepEqual;
+    for (const modifier of [{ctrlKey:true}, {metaKey:true}]) {
+      const a = stackedSelection([], "a", {});
+      const pair = stackedSelection(a, "b", modifier);
+      equal(pair, ["a", "b"]);
+      equal(stackedSelection(pair, "a", modifier), ["b"]);
+      equal(stackedSelection(pair, "b", modifier), a);
+      equal(stackedSelection(pair, "c", modifier), ["c"]);
+      equal(stackedSelection(pair, "c", {}), ["c"]);
+      equal(stackedSelection(pair, "b", {}), ["b"]);
+      equal(stackedSelection(a, "a", modifier), []);
+    }
+    """
+    subprocess.run(["node", "-e", script], check=True)
+
 
 def test_column_moves_commit_only_a_complete_order_and_confirm_the_left_anchor(monkeypatch):
     move = {"order": ["B", "A"], "finished": False}

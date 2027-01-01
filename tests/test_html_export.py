@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import sys
 import tomllib
@@ -294,7 +295,14 @@ def test_batch_trajectory_uses_polygon_defaults(tmp_path, monkeypatch):
 
 
 def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path):
+    import trajectory_polygons
     from framework import trajectory_export
+
+    # Exercise the same radian definition in the live player and downloaded report.
+    radians = [(math.pi / 2, math.pi / 6), (1, 0), (1, 1), (math.pi / 2, math.pi / 6)]
+    monkeypatch.setattr(trajectory_polygons, "POLYGONS", [
+        {"geo_cord_units": "rad", "points": radians}, trajectory_polygons.POLYGONS[1],
+    ])
 
     def player_data(app):
         return json.loads(app.get("bidi_component")[0].proto.json)
@@ -360,6 +368,7 @@ def test_trajectory_report_exports_each_sessions_settings(monkeypatch, tmp_path)
         player = player_data(app)
         assert player["route"] == payload["route"]
         assert player["polygons"] == payload["polygons"]
+        assert payload["polygons"][0]["points"][0] == pytest.approx([90, 30])
         assert [area["visible"] for area in payload["polygons"]] == [app is first, False]
         assert "trajectory-entry" in report and "trajectory-exit" in report
         assert "function crossingSegments(" in report
