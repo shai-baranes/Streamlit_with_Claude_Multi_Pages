@@ -13,7 +13,7 @@ Run one Streamlit server and open it from multiple computers over a trusted LAN 
 | Data retention | Private source file and selected pandas projection per session |
 | Navigation | Data, shared sales filters, and page-specific selections survive page switches |
 | Engineering views | Categorical/numeric filters, grouping, aggregation, full/stacked tables, numeric/datetime trends |
-| Criteria Verification | Run reusable assertion suites against the whole CSV in recorded order and download a report with verdicts and evidence |
+| Criteria Verification | Run reusable assertion suites in recorded order and download verdicts and evidence. Linked elements’ pair honors the loaded interval |
 | Sales pages | Existing calculations; missing-schema guidance instead of missing-column errors |
 | Chart point measurements | Shared-X and normalized charts show signed X/Y deltas inline and in full screen; time deltas default to milliseconds |
 | 3D flight simulation | Two aircraft share the `Seconds elapsed` timeline above a light-blue ocean. An adjustable distance limit adds a pink warning sleeve. |
@@ -270,8 +270,9 @@ content when sharing a file.
 ## Verify CSV criteria
 
 Open **Criteria Verification**, choose a suite, and click **Run verification**.
-The page reads the retained CSV in source order, including rows and columns
-outside the applied projection. Data row numbers start at 1 and exclude metadata,
+Verification reads the retained CSV in source order and can use unselected
+columns. **Linked elements’ pair** checks the loaded time interval. Other criteria
+check the full recording. Data row numbers start at 1 and exclude metadata,
 headers, and empty lines. Results are private to the browser session. Each new
 file starts with a fresh result area. **Download HTML report** saves the current
 run's settings, verdicts, and evidence for offline review.
@@ -318,7 +319,28 @@ using each column’s latest valid state as its baseline. Earlier changes and
 the initial time difference are ignored. From then on, a change into a selected state counts once, even
 if it lasts many rows. Leaving that state and returning counts again. Selected
 changes must correspond one to one in recorded order. Extra, missing and
-incorrectly paired changes fail the rule. At least one match is required.
+incorrectly paired changes fail the rule.
+
+**Require all mapped pairs** starts checked for new criteria and older suites
+that lack this setting. A saved unchecked choice persists. The check uses the
+loaded **Seconds elapsed** interval, including both endpoints, or the whole
+supplied CSV when no interval is set. Both columns initialize within that range.
+The initial states and repeated readings do not count toward coverage.
+
+| After initialization | Checked | Unchecked |
+|---|---|---|
+| Every pair occurs and all checks succeed | Pass | Pass |
+| Some pairs are absent and all observed pairs pass | Cannot evaluate | Pass |
+| No mapped transitions occur | Cannot evaluate | Fail |
+| Only one column changes to a mapped value, including at an interval boundary | Fail | Fail |
+| A match violates order, direction, timing or consistency | Fail | Fail |
+
+When neither column changes to its mapped value, the report lists the pair as
+missing. A failure takes priority over incomplete coverage. If a configured
+span depends on a missing pair, the checked mode reports **Cannot evaluate**
+unless another check fails. Unchecked mode skips that span and requires at
+least one valid match. When both endpoints occur, the span checks below apply.
+If either column cannot initialize, both modes return **Cannot evaluate**.
 
 Choose which column leads or allow **Either direction**. A blank **Maximum
 delay (ms)** or a value of zero requires simultaneous transitions. A positive
@@ -1277,9 +1299,9 @@ summary for saved, skipped, and failed pages.
 
 #### Criteria Verification in bulk reports
 
-**Criteria-Verification.html** runs the same checks as **Run verification** on
-the entire original CSV in recorded order. The selected columns and time range
-in `summary.txt` apply to the other pages. Each suite has its own section with
+**Criteria-Verification.html** uses the same scope as **Run verification**.
+Linked elements’ pair uses the loaded interval shown in `summary.txt`.
+Other criteria check the full CSV. Each suite has its own section with
 its verdict, results, evidence and settings. The report may include values from
 hidden columns and rows outside the selected interval.
 

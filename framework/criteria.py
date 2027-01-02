@@ -958,6 +958,7 @@ class LinkedPair(Evaluator):
         Parameter("left", "Column 1", "column", ""),
         Parameter("right", "Column 2", "column", ""),
         Parameter("pairs", "Linked values", "pairs", ()),
+        Parameter("require_all_pairs", "Require all mapped pairs", "boolean", True, default_if_missing=True),
         Parameter("direction", "Direction", "choice", "Either direction"),
         Parameter("mode", "Delay mode", "choice", "Variable"),
         Parameter("maximum", "Maximum delay (ms)", "optional_decimal", None),
@@ -982,6 +983,9 @@ class LinkedPair(Evaluator):
         if min(self.maximum, self.duration or 0, self.tolerance) < 0:
             raise ValueError("Delay, span and tolerance must be nonnegative.")
         self.pairs = set(opts["pairs"])
+        self.matched_pairs = set()
+        self.unpaired = [set(), set()]
+        self.scope = "Full CSV"
         self.span = opts["span"]
         if self.span:
             if len(self.span) != 2 or not self.pairs.issuperset(self.span) or self.duration is None:
@@ -1006,6 +1010,8 @@ class LinkedPair(Evaluator):
         labels = ", ".join(f"{a} ↔ {b}" for a, b in opts["pairs"])
         summary = (f"{opts['left']} ↔ {opts['right']} on {opts['time']} · {labels} · "
                    f"{opts['direction']} · {opts['mode']} · maximum {milliseconds(self.maximum)} ms")
+        coverage = "Require all mapped pairs" if opts["require_all_pairs"] else "Check available pairs only"
+        summary += f" · {coverage} · {self.scope}"
         if self.span:
             start, end = (" ↔ ".join(pair) for pair in self.span)
             summary += (f" · {start} to {end} in both columns "
@@ -1014,8 +1020,10 @@ class LinkedPair(Evaluator):
 
     def consume(self, chunk):
         time, left, right = self.columns
-        readings = zip(chunk.numeric(time), chunk.frame[left], chunk.frame[right])
-        for row, (stamp, a, b) in enumerate(readings, chunk.offset + 1):
+        # Interval filtering retains each row's original position within the CSV chunk.
+        readings = zip(chunk.frame.index, chunk.numeric(time), chunk.frame[left], chunk.frame[right])
+        for position, stamp, a, b in readings:
+            row = chunk.offset + position + 1
             if not self.initialized:
                 # Track the early channel up to the row that initializes the late one.
                 for side, raw in enumerate((a, b)):
@@ -1027,7 +1035,7 @@ class LinkedPair(Evaluator):
                     self.last_time = stamp
                 continue
             if stamp is None or (self.last_time is not None and stamp < self.last_time):
-                raw_time = chunk.frame[time].iat[row - chunk.offset - 1]
+                raw_time = chunk.frame[time].at[position]
                 self.issue("Invalid or backward timestamp", **{"Data row": row, "Time (s)": display(raw_time)})
                 continue
             self.last_time = stamp
@@ -1044,6 +1052,7 @@ class LinkedPair(Evaluator):
                 self.unmatched(*self.pending.popleft())
 
     def unmatched(self, side, event):
+        self.unpaired[side].add(event.value)
         column = self.channels[side]
         self.issue("Unmatched transition", Column=column,
                    **{"Data row": event.row, "Time (s)": str(event.time), "State": event.value})
@@ -1066,8 +1075,11 @@ class LinkedPair(Evaluator):
                    "Time 1 (s)": str(left.time), "Time 2 (s)": str(right.time),
                    "Signed delay (ms)": milliseconds(delay)}
         if pair not in self.pairs:
+            self.unpaired[0].add(left.value)
+            self.unpaired[1].add(right.value)
             self.issue("Unexpected pair or order", **details)
             return
+        self.matched_pairs.add(pair)
         self.matches += 1
         self.record_range(self.delays, delay)
         if self.reference is None:
@@ -1120,14 +1132,21 @@ class LinkedPair(Evaluator):
             return self.result("Both columns need a valid text state.", blocked=True)
         for side, event in self.pending:
             self.unmatched(side, event)
-        if not self.matches and not self.violations:
+        # Different mappings can share a state. Only an exact match covers a
+        # pair, and one-sided changes already have their own failure evidence.
+        missing = [pair for pair in self.settings["pairs"] if pair not in self.matched_pairs
+                   and pair[0] not in self.unpaired[0] and pair[1] not in self.unpaired[1]]
+        required = self.settings["require_all_pairs"]
+        if not required and not self.matches and not self.violations:
             self.issue("No selected transitions after initialization.")
-        if self.open_spans:
+        missing_endpoint = any(pair in missing for pair in self.span)
+        # Keep the ordering check when both endpoints occur, even if another pair is absent.
+        if self.open_spans and not missing_endpoint:
             first, second = self.first_start
             self.issue("Missing span end", **{"Open starts": self.open_spans, "Row 1": first.row,
                                              "Row 2": second.row, "Time 1 (s)": str(first.time),
                                              "Time 2 (s)": str(second.time)})
-        elif self.span and not self.spans:
+        elif self.span and not self.spans and not missing_endpoint:
             self.issue("No span start observed.")
 
         def measured(bounds):
@@ -1141,7 +1160,12 @@ class LinkedPair(Evaluator):
             count = "1 span" if self.spans == 1 else f"{self.spans:,} spans"
             summary += (f" · {count} · {self.settings['left']} {measured(self.measured[0])}"
                         f" · {self.settings['right']} {measured(self.measured[1])}")
-        return self.result(summary)
+        if missing:
+            summary += " · Missing pairs: " + ", ".join(f"{a} ↔ {b}" for a, b in missing)
+        if missing_endpoint:
+            summary += " · Span unavailable" if required else " · Span skipped"
+        incomplete = required and bool(missing)
+        return self.result(summary, blocked=incomplete and not self.violations)
 
 
 class UserDefined(Evaluator):
@@ -1298,6 +1322,19 @@ STARTER = Suite("starter", 1, "Timing and power", (
 ))
 
 
+def _linked_interval_mask(frame, dataset, header):
+    # Match load_projection's inclusive bounds and file-wide zero, even if the
+    # criterion measures delays on a different clock.
+    clock = header.interval_column
+    if clock in header.columns:
+        return numeric_elapsed_seconds(frame[clock]).between(*dataset.seconds_range)
+    origin = dataset.frame.attrs.get("report_time_origin")
+    readings = numeric_elapsed_seconds(frame[header.report_time]).to_numpy()
+    elapsed = rounded_milliseconds(readings, origin if origin is not None else np.nan) / 1000
+    lower, upper = dataset.seconds_range
+    return (elapsed >= lower) & (elapsed <= upper)
+
+
 def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=False) -> Verification:
     if not any(rule.enabled for rule in suite.criteria):
         raise ValueError("Enable at least one criterion to run verification.")
@@ -1333,6 +1370,15 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
                 evaluators[i] = rule
         if evaluators:
             needed = {column for rule in evaluators.values() for column in rule.columns}
+            linked = [rule for rule in evaluators.values() if isinstance(rule, LinkedPair)]
+            interval = dataset.seconds_range if linked else None
+            if interval is not None:
+                clock = header.interval_column
+                needed.add(clock if clock in header.columns else header.report_time)
+                linked_fields = {col for rule in linked for col in rule.columns}
+                linked_columns_used = [col for col in header.columns if col in linked_fields]
+                for rule in linked:
+                    rule.scope = f"{clock} {interval[0]}–{interval[1]} s (inclusive)"
             columns = [column for column in header.columns if column in needed]
             rows = 0
             with INGEST_LOCK:
@@ -1350,9 +1396,19 @@ def verify(dataset: Dataset, suite: Suite, *, chunk_rows: int = 10_000, draft=Fa
                                 or process.memory_info().rss + 2 * size > MAX_PROCESS_MB * 1024**2):
                             raise ValueError("Verification exceeded the server memory budget.")
                         chunk = Chunk(frame.reset_index(drop=True), rows)
+                        linked_chunk = chunk
+                        if interval is not None:
+                            # Share one mask across linked rules. Keep the original clock for timing.
+                            mask = _linked_interval_mask(chunk.frame, dataset, header)
+                            if not mask.any():
+                                linked_chunk = None
+                            elif not mask.all():
+                                linked_chunk = Chunk(chunk.frame.loc[mask, linked_columns_used], rows)
                         for rule in evaluators.values():
                             check_cancelled()
-                            rule.consume(chunk)
+                            selected = linked_chunk if isinstance(rule, LinkedPair) else chunk
+                            if selected is not None:
+                                rule.consume(selected)
                         rows += len(frame)
             results.update({i: rule.finish(rows) for i, rule in evaluators.items()})
     if custom:

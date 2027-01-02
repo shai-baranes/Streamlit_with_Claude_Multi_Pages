@@ -94,7 +94,7 @@ def show_evidence(run, selected, current):
               f"{'draft based on revision' if run.draft else 'revision'} {run.suite.revision}")
     message = f"{run.status} · {run.suite.name} · {origin}"
     if run.rows is not None:
-        message += f" · {run.rows:,} data rows"
+        message += f" · {run.rows:,} data rows read"
     style[run.status](message)
     results = {result.name: result for result in run.results}
     if not current:
@@ -188,7 +188,8 @@ with st.container(key="criteria-controls"):
     elif save or copy:
         open_save(st, draft, copy=copy or unsaved)
 
-    st.caption("Verification reads the entire original CSV in recorded order. Data row numbers exclude metadata and headers.")
+    st.caption("Linked elements’ pair uses the loaded time interval. Other criteria use the full CSV. "
+               "Data row numbers follow the original CSV and exclude metadata and headers.")
     can_run = any(rule.enabled for rule in draft.criteria)
     run_requested = st.button("Run verification", type="primary", disabled=not can_run)
     if not can_run:

@@ -96,9 +96,12 @@ def export_report(dataset, destination, work, settings, state, checkpoint, watch
     with destination.temporary.open("w", encoding="utf-8") as report:
         report.write(REPORT_START)
         report.write(f'<p class="report-version">{escape(settings["version_caption"])}</p>')
-        report.write(f'<p>{escape(dataset.name)} · Entire original CSV in recorded order</p>')
+        scope = "Entire original CSV scanned in recorded order"
+        if dataset.seconds_range is not None:
+            scope += " · Linked elements’ pair checks only the loaded interval."
+        report.write(f'<p>{escape(dataset.name)} · {scope}</p>')
         for index in range(len(entries)):
             with (work / f"suite-{index}.html").open(encoding="utf-8") as section:
                 shutil.copyfileobj(section, report)
         report.write(REPORT_END)
-    return f"Saved · {destination.publish()} · Entire original CSV"
+    return f"Saved · {destination.publish()} · {scope}"

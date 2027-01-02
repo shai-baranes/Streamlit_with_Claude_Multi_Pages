@@ -248,7 +248,8 @@ def export_controls(active, path, uploaded, upload_failed):
         bounds = active.seconds_range
         interval = f"{active.header.interval_column} {bounds[0]:g} – {bounds[1]:g}" if bounds else "all rows"
         st.caption(f"HTML export · {len(active.selected)} applied columns · {interval}. "
-                   "Criteria Verification checks the entire original CSV, including unselected columns.")
+                   "Criteria Verification includes unselected columns. Linked elements’ pair uses the loaded interval. "
+                   "Other criteria use the full CSV.")
 
     if job and (busy or current):
         from framework.batch_html import show_progress

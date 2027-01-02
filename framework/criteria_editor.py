@@ -829,6 +829,11 @@ def edit_linked_pairs(st, fields, prefix, dataset, report_time):
         keys.append(new_link(st, prefix))
         st.rerun()
     options["pairs"] = tuple(pairs.values())
+    options["require_all_pairs"] = st.checkbox(
+        fields["require_all_pairs"].label, key=prefix + "require_all_pairs",
+        help="A missing pair gives Cannot evaluate. Clear to check available pairs and skip spans with "
+             "absent endpoints. At least one pair must then match. A one-sided change always fails.",
+    )
     st.markdown("**Delay between columns**")
     for field, choices, area in zip(("direction", "mode"), (LinkedPair.directions, LinkedPair.modes), st.columns(2)):
         with area:

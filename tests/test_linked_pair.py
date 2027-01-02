@@ -1,4 +1,5 @@
 """Source-order linked changes, time spans and the Criteria Verification editor."""
+import json
 from pathlib import Path
 
 import pytest
@@ -145,6 +146,8 @@ def test_linked_editor_round_trip(tmp_path, monkeypatch):
     assert widget("selectbox", "Column 1").options == ["link_1", "link_2"]
     widget("selectbox", "Column 1").select("link_1")
     widget("selectbox", "Column 2").select("link_2").run()
+    assert widget("checkbox", "Require all mapped pairs").value
+    widget("checkbox", "Require all mapped pairs").uncheck().run()
     widget("selectbox", "Pair 1 · Value 1").select("ON_1")
     widget("selectbox", "Pair 1 · Value 2").select("ON_2").run()
     widget("button", "Add pair").click().run()
@@ -168,7 +171,7 @@ def test_linked_editor_round_trip(tmp_path, monkeypatch):
     widget("button", "Save new suite").click().run()
     saved, = criteria_store.SuiteStore().list()
     assert saved.criteria[-1] == linked(name="Link timing", mode="Consistent", direction="Column 1 leads",
-                                       span=(ON, WINDOW), duration="270")
+                                       require_all_pairs=False, span=(ON, WINDOW), duration="270")
 
     entry, = criteria_batch.select_suites(saved.name)
     report, status = criteria_batch._render_suite(source(tmp_path), entry, 0)
@@ -184,6 +187,7 @@ def test_linked_editor_round_trip(tmp_path, monkeypatch):
     app.session_state[scope + "criteria_table_revision"] += 1
     app.run()
     widget("button", "Edit selected criterion").click().run()
+    assert not widget("checkbox", "Require all mapped pairs").value
     assert widget("selectbox", "Pair 1 · Value 1").value == "ON_1"
     assert widget("selectbox", "Pair 2 · Value 2").value == "IN_WIN_1"
     assert widget("selectbox", "End pair").index == 1
@@ -199,13 +203,94 @@ def test_incomplete_initialization_no_events_and_order(tmp_path):
     early = "% Time,link_1,link_2,Number\n0,OFF,NULL,1\n1,ON_1,0,2\n"
     assert run(source(tmp_path, early)).status == BLOCKED
     initialized = early + "2,OFF,OFF,3\n"
-    assert run(source(tmp_path, initialized)).status == FAIL
+    assert run(source(tmp_path, initialized)).status == BLOCKED
+    assert run(source(tmp_path, initialized), require_all_pairs=False).status == FAIL
     wrong = source(tmp_path, initialized + "3,ON_1,IN_WIN_1,4\n4,IN_WIN_1,ON_2,5\n")
     result, = run(wrong).results
     assert result.status == FAIL and result.violations == 2
     assert result.evidence[0]["Row 1"] == 4
     incomplete = source(tmp_path, initialized + "3,ON_1,ON_2,4\n")
-    assert run(incomplete, span=(ON, WINDOW), duration="10").status == FAIL
+    assert run(incomplete, span=(ON, WINDOW), duration="10").status == BLOCKED
+
+
+@pytest.mark.parametrize("end,checked,unchecked", [
+    (.20, BLOCKED, FAIL), (.21, FAIL, FAIL), (.22, BLOCKED, PASS),
+    (.40, BLOCKED, PASS), (.48, FAIL, FAIL), (.49, PASS, PASS),
+])
+def test_pair_coverage_interval_and_short_csv(tmp_path, end, checked, unchecked):
+    full = source(tmp_path)
+    interval = load_dataset(full.source, full.name, ["Number"], seconds_range=(.11, end))
+    subset = [line for line in DATA.splitlines()[1:] if .11 <= float(line.split(",")[0]) <= end]
+    short = tmp_path / "short.csv"
+    short.write_text(DATA.splitlines()[0] + "\n" + "\n".join(subset) + "\n")
+    for dataset in (interval, load_dataset(short, short.name, ["Number"])):
+        for required, expected in [(True, checked), (False, unchecked)]:
+            opts = dict(require_all_pairs=required, span=(ON, WINDOW), duration="270")
+            result, = run(dataset, **opts).results
+            assert result.status == expected
+            if end == .4:
+                assert "IN_WIN_1" in result.observed and "Missing pairs" in result.observed
+                if not required:
+                    assert "Span skipped" in result.observed
+                assert run(dataset, maximum="9", **opts).status == FAIL
+            if end == .21:
+                assert result.evidence[0]["Data row"] == (7 if dataset is interval else 2)
+                assert "Missing pairs: IN_WIN_1" in result.observed
+
+
+@pytest.mark.parametrize("clock", ["Seconds elapsed", "Seconds"])
+def test_interval_uses_loaded_clock_and_original_rows(tmp_path, clock):
+    # The report clock includes an out-of-range row between the two selected changes.
+    path = tmp_path / "clocks.csv"
+    path.write_text(f"Time,{clock},link_1,link_2,Number\n"
+                    "31,1,OFF,OFF,1\n31.01,2,ON_1,OFF,2\n"
+                    "invalid,9,OFF,OFF,3\n31.02,3,ON_1,ON_2,4\n")
+    dataset = load_dataset(path, path.name, ["Number"], seconds_range=(1, 3))
+    opts = dict(time="Time", pairs=(ON,))
+    assert run(dataset, **opts).status == PASS
+    result, = run(dataset, chunk=10, maximum="9", **opts).results
+    assert result.violations == 1
+    assert result.evidence[0]["Row 2"] == 4
+    assert clock in result.expected
+
+
+def test_shared_value_requires_exact_pair_and_span_order(tmp_path):
+    active = source(tmp_path)
+    shared = (ON, ("ON_1", "OTHER"))
+    assert run(active, pairs=shared).status == BLOCKED
+    assert run(active, pairs=shared, require_all_pairs=False).status == PASS
+    for required in (True, False):
+        # Both endpoints occur in reverse order. A third pair is entirely absent.
+        result, = run(active, pairs=(ON, WINDOW, ("X", "Y")), span=(WINDOW, ON),
+                      duration="270", require_all_pairs=required).results
+        assert result.status == FAIL and "Missing span end" in result.evidence[0]["Issue"]
+
+
+def test_mixed_suite_interval_and_reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(criteria_store, "STORE_PATH", tmp_path / "suites.sqlite3")
+    path = Path(__file__).resolve().parents[1] / "synthetic_sales_data_real_header_2.csv"
+    active = load_dataset(path, path.name, ["Revenue"], seconds_range=(.11, .4))
+    saved = criteria_store.SuiteStore().save("Partial", (linked(), criteria.STARTER.criteria[0]))
+    verification = verify(active, saved, chunk_rows=17)
+    pair, sampling = verification.results
+    assert pair.status == BLOCKED and "1 matched transition" in pair.observed
+    assert "1,500 intervals" in sampling.observed
+    entry, = criteria_batch.select_suites(saved.name)
+    batch, _ = criteria_batch._render_suite(active, entry, 0)
+    for report in (render_report(verification), batch):
+        assert "Require all mapped pairs" in report and "0.11–0.4" in report
+        assert "Missing pairs: IN_WIN_1" in report
+
+
+def test_legacy_pair_default(tmp_path):
+    store = criteria_store.SuiteStore(tmp_path / "suites.sqlite3")
+    store.save("Legacy", (linked(),))
+    with store.connect(write=True) as db:
+        payload = json.loads(db.execute("SELECT criteria FROM suites").fetchone()[0])
+        del payload[0]["options"]["require_all_pairs"]
+        db.execute("UPDATE suites SET criteria = ?", (json.dumps(payload),))
+    saved, = store.list()
+    assert saved.criteria[0].options["require_all_pairs"] is True
 
 
 def test_multiple_starts_and_fractional_delays(tmp_path):
