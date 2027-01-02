@@ -1,0 +1,25 @@
+/* Keep the same compact readout in Streamlit and standalone reports. */
+.stacked-measurement:has(> strong) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .3rem;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  padding: .45rem .75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: .5rem;
+  background: #fff;
+  color: #344054;
+  box-shadow: 0 2px 4px rgb(15 23 42 / 12%), 0 4px 10px rgb(15 23 42 / 6%);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.stacked-measurement strong {
+  padding: .1rem .25rem;
+  border-radius: .2rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}

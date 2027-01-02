@@ -53,7 +53,8 @@ def export_stacked_table(report, frame, state, time_column, seconds, origin):
                     + "".join(settings) + "</details>")
             report.blocks[:] = [block for block in report.blocks if not block.startswith('<p class="setting">')]
         report.component("renderStacked", build, html=html,
-                         css=asset.with_suffix(".css").read_text(encoding="utf8"),
+                         css=(asset.with_suffix(".css").read_text(encoding="utf8")
+                              + asset.with_name("stacked_measurement.css").read_text(encoding="utf8")),
                          js=(SELECTION_JS + asset.with_name("stacked_filters.js").read_text(encoding="utf8")
                              + asset.with_suffix(".js").read_text(encoding="utf8")))
     except InteractiveExportTooLarge:

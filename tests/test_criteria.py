@@ -1381,6 +1381,84 @@ def custom_rule(expression, *, preparation="", message="Custom check failed.", n
     })
 
 
+@pytest.fixture(scope="module")
+def termination_editor(tmp_path_factory):
+    # Some revisions of the sample omit Terminate. Keep the transition rows self-contained.
+    folder = tmp_path_factory.mktemp("termination")
+    source = dataset(
+        folder,
+        "% Time,Power_1,Power_2,Power_3,Power_4,Terminate\n"
+        "0,ON,ON,ON,OFF,DONT_TERMINATE\n"
+        "1.80,ON,ON,ON,ON,DONT_TERMINATE\n"
+        "1.81,ON,ON,ON,ON,DONT_TERMINATE\n"
+        "1.82,ON,ON,ON,ON,DONT_TERMINATE\n"
+        "1.83,ON,ON,ON,ON,DONT_TERMINATE\n"
+        "1.84,ON,ON,ON,ON,TERMINATE_\n",
+        ["% Time"], (0, 0.1),
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(criteria_store, "STORE_PATH", folder / "suites.sqlite3")
+        app = AppTest.from_file(str(PAGE))
+        app.session_state["dataset"] = source
+        app.run()
+        widget(app, "button", "Add criterion").click().run()
+        widget(app, "selectbox", "Criterion template").select("custom").run()
+        panel = next(item for item in app.expander if item.label == "Column names and Python examples")
+        snippets = [item.value for item in panel.code]
+        start = next(i for i, code in enumerate(snippets) if code.startswith("all_on ="))
+        code, expression, message = snippets[start:start + 3]
+        saved = custom_rule(expression, preparation=strip_debug_prints(code), message=message)
+        yield app, code, saved
+
+
+def test_editor_termination_example(termination_editor):
+    app, code, rule = termination_editor
+    widget(app, "text_input", "Criterion name").set_value("Startup timing")
+    widget(app, "text_area", "Preparation code").set_value('print("Old preview")').run()
+    widget(app, "text_area", "Boolean expression").set_value("False")
+    widget(app, "text_area", "Failure message").set_value("Old message").run()
+    widget(app, "button", "Run preparation").click().run()
+    assert any(item.value == "Old preview" for item in app.code)
+
+    widget(app, "button", "Load example").click().run()
+    assert not app.exception and all(item.value != "Old preview" for item in app.code)
+    assert widget(app, "text_input", "Criterion name").value == "Startup timing"
+    assert widget(app, "text_area", "Preparation code").value == code
+    assert widget(app, "text_area", "Boolean expression").value == rule.options["expression"]
+    assert widget(app, "text_area", "Failure message").value == rule.options["failure_message"]
+    widget(app, "button", "Run preparation").click().run()
+    assert any("Cycle 4 (seconds) 1.84\nTerminate TERMINATE_" in item.value for item in app.code)
+    widget(app, "button", "Test criterion").click().run()
+    assert not app.exception and any(item.value == PASS for item in app.success)
+
+
+@pytest.mark.parametrize(("sequence", "expected", "reason"), [
+    ("....T", PASS, ""),
+    ("....T-X....", PASS, ""),
+    ("..-....T", PASS, ""),
+    ("..-..T..", FAIL, "DONT_TERMINATE"),
+    ("....-....T", PASS, ""),
+    (".T-....T", PASS, ""),
+    ("...TT-....T", FAIL, "DONT_TERMINATE"),
+    (".....T", FAIL, "Expected TERMINATE_"),
+    (".....", FAIL, "Expected TERMINATE_"),
+    ("....X", FAIL, "Expected TERMINATE_"),
+    ("..X.T", FAIL, "DONT_TERMINATE"),
+    ("----", FAIL, "No five consecutive rows"),
+    ("....", FAIL, "No five consecutive rows"),
+    ("..-..-..", FAIL, "No five consecutive rows"),
+])
+def test_termination_first_uninterrupted_startup(tmp_path, termination_editor, sequence, expected, reason):
+    # Duplicate times ensure that cycle 4 is selected by row position.
+    states = {".": "DONT_TERMINATE", "T": "TERMINATE_", "-": "DONT_TERMINATE", "X": ""}
+    rows = "".join(f"0,ON,ON,{'OFF' if token == '-' else 'ON'},ON,{states[token]}\n" for token in sequence)
+    source = dataset(tmp_path, "% Time,Power_1,Power_2,Power_3,Power_4,Terminate\n" + rows)
+    _, _, saved = termination_editor
+    result = verify(source, replace(STARTER, criteria=(saved,)), chunk_rows=2).results[0]
+    assert result.status == expected, result.observed
+    assert reason in result.observed
+
+
 def test_filtered_frames_use_full_csv_and_bound_preparation_preview():
     path = ROOT / "synthetic_sales_data_real_header.csv"
     active = load_dataset(path, path.name, ["Seconds"], seconds_range=(10, 12))

@@ -522,6 +522,30 @@ the preparation code or active CSV clears the preparation preview.
 **Add to suite** and **Apply changes** remove prints from the criterion code.
 Debug output stays in the draft editor.
 
+#### Termination four cycles after power-on
+
+Load the version of `synthetic_sales_data_real_header_2.csv` that includes
+`Terminate`. Under **Add criterion → User-defined → Column names and Python
+examples**, find **Termination four cycles after power-on**. Select **Load example**
+to replace **Preparation code**, **Boolean expression** and **Failure message**
+in the draft. The criterion keeps its name and enabled setting.
+
+The first row where `Power_1` through `Power_4` all read `ON` is cycle 0.
+If any signal turns `OFF`, the next row with all four signals `ON` starts
+again at cycle 0. The example checks only the first startup that reaches
+cycle 4. It counts consecutive CSV rows, so repeated timestamps still count
+as separate cycles. A recording with no complete startup fails.
+
+| Cycle | Seconds elapsed in the sample | Required `Terminate` |
+| --- | --- | --- |
+| 0 through 3 | 1.80, 1.81, 1.82, 1.83 | `DONT_TERMINATE` |
+| 4 | 1.84 | `TERMINATE_` |
+
+Select **Run preparation** to inspect the elapsed time and state at cycle 4.
+**Test criterion** should show **Pass** for this file. An early transition
+fails even if `Terminate` still reads `TERMINATE_` at cycle 4. A late or
+missing transition also fails. Use **Add to suite** to reuse the check.
+
 #### Conditions and f-strings
 
 Use `if`, `elif` and `else` in **Preparation code** to select a check or

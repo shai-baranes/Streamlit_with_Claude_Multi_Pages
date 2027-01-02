@@ -455,7 +455,9 @@ function renderStacked({parentElement: root, data}) {
           duration += " (" + units + ")";
         }
         const readings = pair.map(event => Number(event.elapsed) + " s");
-        measurement.textContent = "Δt = " + duration + " · " + readings.join(" → ");
+        measurement.replaceChildren();
+        node(measurement, "strong", "Δt = " + duration);
+        measurement.append(" · " + readings.join(" → "));
       } else {
         measurement.textContent = "Select a row, then Ctrl + click (⌘ + click on Mac) another row to measure Δt.";
       }

@@ -32,6 +32,8 @@ st.title("📚 Stacked Values")
 render_csv_metadata()
 
 DELTA_COLUMN = "Dt [ms]"
+CHANGE_BACKGROUND = "#fef3c7"
+CHANGE_TEXT = "#613b09"
 
 
 def get_time_origin():
@@ -275,7 +277,14 @@ def show_measurement(rows: list[str], seconds: pd.Series, origin: float) -> None
             units += f", {minutes} min {measurement_seconds(remainder)}"
         duration += f" ({units})"
     start, end = (measurement_seconds(rounded_milliseconds(t, origin)) for t in (first, second))
-    st.markdown(f"**Δt = {duration}** · {start} → {end}")
+    # Only the computed gap shares the grid's change highlight.
+    st.html(Path(__file__).resolve().parents[1] / "framework" / "stacked_measurement.css")
+    st.markdown(
+        '<span class="stacked-measurement">'
+        f'<strong style="background-color: {CHANGE_BACKGROUND}; color: {CHANGE_TEXT}">Δt = {duration}</strong>'
+        f" · {start} → {end}</span>",
+        unsafe_allow_html=True,
+    )
 
 
 def show_source_rows(rows: list[str], anchor_col: str) -> None:
@@ -595,7 +604,7 @@ def render_stacked_table() -> None:
         custom_css={".ag-header-cell.stacked-filtered": {
             "background-color": "#dbeafe", "color": "#153e80",
         }, ".ag-cell.stacked-change": {
-            "background-color": "#fef3c7", "color": "#613b09", "font-weight": "700",
+            "background-color": CHANGE_BACKGROUND, "color": CHANGE_TEXT, "font-weight": "700",
         }},
         theme="streamlit",
         height=450,

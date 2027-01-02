@@ -83,6 +83,7 @@ body:has([data-renderer="renderStacked"]) > h1 {
 .stacked-scroll tbody tr {cursor: pointer}
 .stacked-scroll tbody tr:hover td {background: #f6f9fd}
 .stacked-scroll tbody tr[aria-selected="true"] td {background: #e5efff}
+.stacked-measurement strong,
 .stacked-scroll tbody tr td.stacked-change,
 .stacked-scroll tbody tr[aria-selected="true"] td.stacked-change {
   background: #fef3c7;

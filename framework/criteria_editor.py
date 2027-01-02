@@ -395,6 +395,61 @@ def edit_combinations(st, fields, prefix, dataset):
     return options
 
 
+def show_termination_example(st, prefix):
+    preparation = '''all_on = (
+    (df["Power_1"] == "ON") & (df["Power_2"] == "ON") &
+    (df["Power_3"] == "ON") & (df["Power_4"] == "ON")
+)
+# Check the four preceding CSV rows before filtering.
+cycle4 = (
+    all_on & all_on.shift(1).isin([True]) & all_on.shift(2).isin([True]) &
+    all_on.shift(3).isin([True]) & all_on.shift(4).isin([True])
+)
+reason = ""
+if not cycle4.any():
+    reason = "No five consecutive rows had all four power signals ON."
+else:
+    t_sec_elapsed = df["Seconds elapsed"][cycle4].iloc[0]
+    state = df["Terminate"]
+    terminate_state = state[cycle4].iloc[0]
+    print("Cycle 4 (seconds)", t_sec_elapsed)
+    print("Terminate", terminate_state)
+    waited = (
+        state.shift(1).isin(["DONT_TERMINATE"]) &
+        state.shift(2).isin(["DONT_TERMINATE"]) &
+        state.shift(3).isin(["DONT_TERMINATE"]) &
+        state.shift(4).isin(["DONT_TERMINATE"])
+    )
+    if not waited[cycle4].iloc[0]:
+        reason = "Expected DONT_TERMINATE at cycles 0–3."
+    elif not state.isin(["TERMINATE_"])[cycle4].iloc[0]:
+        reason = "Expected TERMINATE_ at cycle 4."
+if reason != "":
+    print(reason)'''
+    expression = 'reason == ""'
+    message = "{reason}"
+
+    st.markdown("**Termination four cycles after power-on**")
+    st.caption("Use `synthetic_sales_data_real_header_2.csv` with the `Terminate` column. "
+               "Cycle 0 starts when all four power signals are ON. Any OFF resets the count. "
+               "Check only the first startup that reaches cycle 4.")
+    if st.button("Load example", key=prefix + "load_termination",
+                 help="Replace the preparation code, Boolean expression and failure message in this draft."):
+        # Set the scoped values before the editor renders the three text areas.
+        st.set_widget_value(prefix + "preparation", preparation)
+        st.set_widget_value(prefix + "expression", expression)
+        st.set_widget_value(prefix + "failure_message", message)
+        st.session_state.pop("preparation_preview", None)
+    st.markdown("**Preparation code**")
+    st.code(preparation, language="python")
+    st.markdown("**Boolean expression**")
+    st.code(expression, language="python")
+    st.markdown("**Failure message**")
+    st.code(message, language=None)
+    st.caption("Select **Run preparation** to see `TERMINATE_` at 1.84 seconds in this file. "
+               "Select **Test criterion** to confirm **Pass**.")
+
+
 def edit_custom_parameters(st, fields, prefix, dataset):
     st.caption("Use df or df_full to read the original CSV in recorded order. The expression must return True or False.")
     with st.expander("Column names and Python examples"):
@@ -414,6 +469,7 @@ def edit_custom_parameters(st, fields, prefix, dataset):
         )
         st.caption("Use times[-1] for the last match or times[:3] for up to three matches. "
                    "Check the length before indexing to handle an empty list.")
+        show_termination_example(st, prefix)
         st.markdown("**Preparation example for 100 Hz sampling**")
         st.code(
             'dt_ms = (df["% Time"].diff().iloc[1:] * 1000).round(3)\n'

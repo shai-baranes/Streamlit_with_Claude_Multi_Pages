@@ -71,6 +71,7 @@ def test_stacked_snapshot_retry_and_session_isolation(monkeypatch, tmp_path, ope
         assert html.count('class="report-version"') == 1
         assert html.count('<script type="application/json">') == 1
         assert "Download updated HTML" in html
+        assert ".stacked-measurement:has(> strong)" in html
         assert '"Download SVG", downloadSvg' in html
         assert "Stacked-Values.svg" in html and "image/svg+xml" in html
         payload = json.loads(re.search(r'<script type="application/json">(.*?)</script>', html)[1])
@@ -204,7 +205,9 @@ def test_pair_duration_thresholds(end, duration, monkeypatch):
     app.session_state[f"legacy:{PAGE.stem}:selected_source_row"] = "0"
     next(w for w in app.multiselect if w.label == "Select columns to display").set_value(["Power"]).run()
     assert not app.exception
-    assert any(f"**Δt = {duration}** ·" in w.value for w in app.markdown)
+    line = next(w.value for w in app.markdown if "Δt =" in w.value)
+    assert 'class="stacked-measurement"' in line and "background-color: #fef3c7" in line
+    assert f"Δt = {duration}</strong> ·" in line
 
 
 def test_pair_precision_click_order_paging_and_filtering(monkeypatch):
@@ -234,7 +237,7 @@ def test_pair_precision_click_order_paging_and_filtering(monkeypatch):
     assert any("Δt = 0 ms" in w.value for w in app.markdown)
     click("Pick pair")
     next(w for w in app.number_input if w.label == "Grid page").set_value(2).run()
-    assert any("Δt = 1 ms** · 0.01 s → 0.011 s" in w.value for w in app.markdown)
+    assert any("Δt = 1 ms</strong> · 0.01 s → 0.011 s" in w.value for w in app.markdown)
     assert app.dataframe[0].value["Extra"].tolist() == [7, 5]
     app.session_state[f"legacy:{PAGE.stem}:column_filters"] = {"Power": {"all": False, "values": [3]}}
     app.run()
